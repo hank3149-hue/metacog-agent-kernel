@@ -1,5 +1,10 @@
 # Handoff changelog
 
+## 2026-12-05 · Remote CI environment correction · 0.2.1.dev1 · append-only
+- Evidence: branch push `b9384f2f64bfcc67b37143f6ddd519f78471cdfa` passed *all-extras* integration jobs (Python 3.10/3.13: 316 passed) but failed four minimal offline jobs (293 passed, 1 skipped, 1 failure on Python 3.12) because `tests/test_hardening_regressions.py::test_mcp_sdk_snake_case_contract_and_conflicting_flags` imports MCP bridge's JSON Schema validator without `jsonschema` installed in `[dev]`. Distribution job skipped. Actions run `47532662349` concluded failure. This is an actual, reproduced dependency-contract defect, not a product-runtime provider failure.
+- Fix: add `jsonschema>=4.22,<5` to the *dev test extra only* in `pyproject.toml`. Keep all original test assertions and preserve runtime dependency isolation. Subsequent remote Actions status must be independently checked; no test was removed or weakened.
+- Rollback: revert this dependency entry with an ordinary new commit if independently validated alternative test isolation is adopted; do not force-push or erase test history.
+
 ## 2026-12-05 · Third-pass adversarial review · 0.2.1.dev1 · user-approved push/merge requested
 - Source-of-truth: prior local `metacog-agent-kernel-v0.2.1.dev0-security-upgrade.zip`, compared to GitHub `jarv/metacog-v02` baseline `6320f401436eb090cf3098c1d25923c4522e48a4`; main then 4 commits behind. No reimplementation. Previous dev0 304 pass / 1 optional skip in CPython 3.13.5 reproduced before modifications.
 - Reproduced fail-first: exact-file grep scanned unauthorized sibling; symlink alias deletion removed target inode; recursive directory deletion accepted; localhost HTTP attempted from network-enabled tool; nonfinite and large arithmetic results, raw OverflowError; invalid numerical statistics and incomplete file reads. Tests in `tests/test_security_third_pass.py`; see `docs/hardening-audit-2026-12-05-pass3.md`.
