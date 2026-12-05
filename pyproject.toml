@@ -35,7 +35,7 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=7.4,<10", "pytest-socket>=0.7,<1"]
+dev = ["pytest>=7.4,<10", "pytest-socket>=0.7,<1", "jsonschema>=4.22,<5"]
 release = ["build>=1.2,<2", "twine>=6,<7"]
 openai = ["openai>=2,<4"]
 anthropic = ["anthropic>=0.80,<1"]
