@@ -13,6 +13,7 @@ from .scenario import Intervention, ScenarioHypothesis, ScenarioMapper
 from .backends import AnthropicBackend, CompatibleBackend, LLMBackend, OpenAIBackend
 from .llm_planner import LLMPlanner, LLMPolicy
 from .guardrail import ApprovalRequest, Decision, Guardrail, GuardrailPolicy
+from .approvals import ApprovalLedger, BoundApproval
 from .kernel import KernelConfig, KernelResult, MetacogKernel
 from .memory import MemoryStore, derive_lessons, tokenize
 from .models import ActionRecord, Critique, Episode, Lesson, Outcome, Risk
@@ -21,7 +22,7 @@ from .tools import Sandbox, ToolContext, ToolRegistry, default_registry
 from .trace import RunTrace
 from .hardware import npu_readiness
 
-__version__ = "0.2.2.dev2"
+__version__ = "0.2.2.dev3"
 
 __all__ = [
     "AnthropicBackend", "CompatibleBackend", "LLMBackend", "LLMPlanner", "LLMPolicy", "OpenAIBackend",
@@ -29,6 +30,7 @@ __all__ = [
     "Intervention", "ScenarioHypothesis", "ScenarioMapper",
     "ActionRecord",
     "ApprovalRequest",
+    "ApprovalLedger", "BoundApproval",
     "Critique",
     "DAGPlan",
     "Decision",

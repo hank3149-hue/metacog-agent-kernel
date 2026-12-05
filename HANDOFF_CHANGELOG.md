@@ -1,5 +1,16 @@
 # Handoff changelog
 
+## 2026-12-06 · Seventh-pass concurrency and exact-action approval · 0.2.2.dev3 · append-only
+- Parent/source: public `main` at `25b1c54da61bde5c51eef0105aa2caeb853048b2`, version `0.2.2.dev2`; source ZIP and GitHub metadata verified. CPython 3.13.5 baseline: 411 passed, 1 optional skipped.
+- Fail-first observed: four independent SQLite connections concurrently reinforcing/upserting one lesson produced only 46/47 successes instead of 181; repeated tests additionally identified nonfinite/negative learning inputs, decaying only first 200 lessons, unsupported schema version, and a crashing approval callback leaving the kernel failure-accounting path. These are synthetic controlled tests, not security incidents.
+- Changes: `memory.py` introduces `BEGIN IMMEDIATE` around lesson merge/reinforce, shared-connection locking, fail-closed input validation, full keyset paging for decay, and writer-serialized schema version initialization. `kernel.py` refuses crashed approval callbacks instead of raising; `approvals.py` introduces optional operator-owned SQLite single-use grants bound to action, actor and expiry. `__init__.py`, version and README updated. Tests in `tests/test_seventh_pass.py` and root documentation in `docs/hardening-audit-2026-12-06-pass7.md`.
+- Security limitation: `ApprovalLedger.issue` MUST be accessible only to an externally authenticated operator service, not an agent process. Boolean compatibility approvers continue to exist for tests/demos. No OS/process-level isolation, live paid providers, or NPU inference is claimed.
+- Privacy: no private skill bodies, plugin configuration, internal prompts, proprietary reference text, or historical chat logs are inserted. Existing public audit history preserved. Execute the repository hygiene gate for the tree/history before pushing.
+- Validation: record local and remote outcomes in `VALIDATION_PASS7.json` / separate post-merge handoff; verify remote CI per commit and do not project from earlier successful builds.
+- Remaining: process-level tool isolation and reliable cancellation, independent operator authentication/IAM, wider OS-specific regression, source credibility and NPU hardware measurements. No force push, history rewriting or PyPI publication authorised.
+- Rollback: revert the final merge as a new commit after validating the main SHA; keep existing cumulative change history and persistent SQLite contents unless separately approved. No automatic database deletion.
+
+
 ## 2026-12-06 · Sixth-pass authority/provenance audit · 0.2.2.dev2 · append-only
 - Source of truth: `main` at `e6c8c53c16fdb6a70daaa0f63fe18c04976b2158` (`0.2.2.dev1`); verified release source archive 66/66 hashes and baseline 405 passed, 1 optional MCP skipped (Python 3.13.5). No private reference files or assistant configurations introduced.
 - Fail-first: six synthetic regressions failed on baseline (READ and NONE tools wrote through writable sandbox; async read binding wrote; high-risk approval request shared nested mutable args with execution args; duplicate episode ID rewrote history; `allow_critical=True` gave unattended ALLOW). See `tests/test_security_sixth_pass.py` and `docs/hardening-audit-2026-12-06-pass6.md`.
