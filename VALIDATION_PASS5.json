@@ -1,0 +1,36 @@
+{
+  "version": "0.2.2.dev1",
+  "baseline_main_sha": "442043516edf8bf460bba6d15c1d76fbeb2948f2",
+  "source": "GitHub Actions artifact 15938882446 from main CI 47535551688",
+  "environment": {
+    "python": "3.13.5",
+    "platform": "Linux"
+  },
+  "baseline_sdist_reproduction": {
+    "passed": 372,
+    "skipped": 1,
+    "errors": 19,
+    "cause": "missing tests/conftest.py"
+  },
+  "baseline_reconstructed_checkout": {
+    "passed": 391,
+    "skipped": 1
+  },
+  "candidate_unit_suite": {
+    "passed": 405,
+    "skipped": 1
+  },
+  "candidate_offline_socket_suite": {
+    "passed": 405,
+    "skipped": 1
+  },
+  "candidate_sdist_suite": {
+    "passed": 405,
+    "skipped": 1
+  },
+  "candidate_test_results": "locally executed; remote status pending",
+  "provider_live_calls": "UNVERIFIED",
+  "real_npu_inference": "UNVERIFIED",
+  "old_git_history_scan": "PENDING remote CI",
+  "merge": "PENDING remote readback"
+}

@@ -620,3 +620,26 @@ See `docs/hardening-audit-2026-12-05-pass3.md` for counterexamples, SNM/4D analy
 
 See `docs/hardening-audit-2026-12-06-pass4.md` for reproductions, the interrogated premise, residual risks and
 rollback.
+
+## v0.2.2.dev1 development candidate — independent verification and source privacy
+
+The fifth-pass development candidate validates pluggable critic verdicts against
+actual action records, reports critic/replanner failures without suppressing
+rollback and accounting, and adds optional trustworthy ingestion timestamps and
+append-only temporal retractions. The source archive now includes the shared
+pytest fixture so an extracted sdist can reproduce the default test suite.
+
+The repository hygiene tool scans current text files, reachable historical Git
+blobs and commit messages for generic embedded instruction definitions. Private
+reference materials must remain **outside** the repository; an operator can
+request an additional local-only fingerprint comparison:
+
+```bash
+python scripts/check_repository_hygiene.py --history
+python scripts/check_repository_hygiene.py --history --private-reference-dir /absolute/outside-repository
+```
+
+The optional comparison uses only memory-local content fingerprints and does not
+upload source text. Pattern and fingerprint scans cannot prove the absence of
+unrecognisable, modified, short or encrypted private excerpts. See
+`docs/hardening-audit-2026-12-06-pass5.md` for counterexamples and limits.

@@ -620,23 +620,47 @@ class MetacogKernel:
             self._emit("plan", "attempt_started", attempt=attempt, plan=plan.name)
             actions, _context, stop = self.execute(plan, observation)
             all_actions.extend(actions)
-            critique = self.verify(plan, actions, attempt)
+            try:
+                critique = self.verify(plan, actions, attempt)
+            except Exception as exc:  # critical: never strand completed effects after a critic crash
+                kind = type(exc).__name__
+                critique = Critique(ok=False, score=0.0, reasons=[f"critic exception: {kind}"])
+                stop_reason = f"critic exception: {kind}"
+                self._emit("verify", "critic_failed", exception_type=kind)
+                break
+            # An injected critic is not allowed to certify failed executions or
+            # return malformed success values. Do not echo its arbitrary text.
+            if (not isinstance(critique, Critique)
+                    or type(critique.ok) is not bool
+                    or isinstance(critique.score, bool)
+                    or not isinstance(critique.score, (int, float))
+                    or not math.isfinite(critique.score)
+                    or not 0 <= critique.score <= 1
+                    or (critique.ok and (critique.score <= 0 or not plan.success_criteria
+                                         or any(not action.ok for action in actions)))):
+                critique = Critique(ok=False, score=0.0, reasons=["critic contract or evidence violated"])
+                stop_reason = "critic failed validation"
+                self._emit("verify", "critic_rejected", reason="invalid verdict or incomplete evidence")
+                break
             if stop:
                 stop_reason = stop
                 break
             if critique.ok:
                 break
             if attempt < self.config.max_attempts:
-                candidates = self.planner.replan(observation, plan, critique, actions)
-                if candidates:
-                    plan = self._select(candidates, observation)
-                    self._emit(
-                        "plan",
-                        "replanned",
-                        attempt=attempt,
-                        new_plan=plan.to_dict(),
-                        reason=critique.reasons[:3],
-                    )
+                try:
+                    candidates = self.planner.replan(observation, plan, critique, actions)
+                    if candidates:
+                        plan = self._select(candidates, observation)
+                        self._emit(
+                            "plan", "replanned", attempt=attempt, new_plan=plan.to_dict(),
+                            reason=critique.reasons[:3],
+                        )
+                except Exception as exc:  # covers third-party planner and malformed candidate
+                    kind = type(exc).__name__
+                    stop_reason = f"replan exception: {kind}"
+                    self._emit("plan", "replan_failed", exception_type=kind)
+                    break
             self.trace.data["plan"] = plan.to_dict()
 
         duration_ms = (time.perf_counter() - started) * 1000

@@ -32,7 +32,8 @@ def test_skill_front_matter_detected_but_ordinary_front_matter_allowed():
     assert hygiene.content_violation("---\nname: x\ndescription: does y\n---\nbody")
     assert hygiene.content_violation("﻿---\r\nName: x\r\nDescription: y\r\n---\r\n")
     assert hygiene.content_violation("---\ntitle: Report\ndate: 2026-12-06\n---\n") is None
-    assert hygiene.content_violation("# Heading\n---\nname: x\ndescription: y\n---\n") is None
+    # Stronger invariant: a definition concealed after a Markdown heading is blocked.
+    assert hygiene.content_violation("# Heading\n---\nname: x\ndescription: y\n---\n")
 
 
 def test_tree_walk_fallback_finds_planted_material(tmp_path):

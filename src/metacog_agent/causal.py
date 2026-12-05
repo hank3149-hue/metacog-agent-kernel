@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import math
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Callable
 
 Evidence = Literal["observed", "inferred", "assumed"]
 
@@ -63,10 +63,15 @@ class TemporalCausalGraph:
     for imported fixtures. Edge evidence labels are declarations by the writer.
     """
 
-    def __init__(self, path: str | Path = ":memory:", *, require_recorded_at: bool = False) -> None:
+    def __init__(self, path: str | Path = ":memory:", *, require_recorded_at: bool = False,
+                 clock: Callable[[], datetime] | None = None) -> None:
         if type(require_recorded_at) is not bool:
             raise ValueError("require_recorded_at must be a boolean")
         self.require_recorded_at = require_recorded_at
+        # Operator-owned clock. Do not derive ingestion time from model output.
+        self._clock = clock if clock is not None else lambda: datetime.now(timezone.utc)
+        if not callable(self._clock):
+            raise ValueError("clock must be callable")
         self._db = sqlite3.connect(str(path))
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.create_function("mc_decay", 4, self._decay, deterministic=True)
@@ -86,6 +91,14 @@ class TemporalCausalGraph:
                 );
                 CREATE INDEX IF NOT EXISTS mc_edges_cause_time
                 ON mc_causal_edges(cause, observed_at);
+                CREATE TABLE IF NOT EXISTS mc_claim_retractions (
+                    kind TEXT NOT NULL CHECK(kind IN ('event', 'edge')),
+                    entity_id TEXT NOT NULL,
+                    recorded_at REAL NOT NULL,
+                    reason TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    PRIMARY KEY(kind, entity_id)
+                );
             """)
 
     @staticmethod
@@ -100,6 +113,43 @@ class TemporalCausalGraph:
 
     def close(self) -> None:
         self._db.close()
+
+    def ingest_event(self, event: TemporalEvent) -> None:
+        """Capture system knowledge time at ingestion, ignoring caller claims."""
+        stamped = replace(event, recorded_at=self._record_now())
+        self.add_event(stamped)
+
+    def ingest_edge(self, edge: CausalEdge) -> None:
+        """Capture system knowledge time when accepting a causal *claim*."""
+        stamped = replace(edge, recorded_at=self._record_now())
+        self.add_edge(stamped)
+
+    def _record_now(self) -> datetime:
+        now = self._clock()
+        _utc(now)
+        return now
+
+    def _retract(self, kind: str, key: str, *, reason: str, source: str) -> None:
+        """Append a compensating claim; never rewrite historical evidence."""
+        _nonempty(key, reason, source)
+        at = _utc(self._record_now())
+        table = 'mc_causal_edges' if kind == 'edge' else 'mc_temporal_events'
+        with self._db:
+            row = self._db.execute(f"SELECT recorded_at FROM {table} WHERE id = ?", (key,)).fetchone()
+            if row is None:
+                raise ValueError("cannot retract an unknown claim")
+            if at < row[0]:
+                raise ValueError("cannot retract before a claim was recorded")
+            self._db.execute(
+                "INSERT INTO mc_claim_retractions(kind, entity_id, recorded_at, reason, source) "
+                "VALUES (?, ?, ?, ?, ?)", (kind, key, at, reason, source),
+            )
+
+    def retract_event(self, event_id: str, *, reason: str, source: str) -> None:
+        self._retract('event', event_id, reason=reason, source=source)
+
+    def retract_edge(self, edge_id: str, *, reason: str, source: str) -> None:
+        self._retract('edge', edge_id, reason=reason, source=source)
 
     def add_event(self, event: TemporalEvent) -> None:
         # Opt-in bitemporal discipline: implicit event-time recording dates
@@ -121,7 +171,10 @@ class TemporalCausalGraph:
         ts = _utc(as_of)
         row = self._db.execute(
             "SELECT id, entity, kind, at, source, recorded_at FROM mc_temporal_events "
-            "WHERE id = ? AND at <= ? AND recorded_at <= ?", (event_id, ts, ts),
+            "WHERE id = ? AND at <= ? AND recorded_at <= ? "
+            "AND NOT EXISTS (SELECT 1 FROM mc_claim_retractions r "
+            "WHERE r.kind='event' AND r.entity_id=mc_temporal_events.id AND r.recorded_at <= ?)",
+            (event_id, ts, ts, ts),
         ).fetchone()
         if row is None:
             return None
@@ -183,10 +236,16 @@ class TemporalCausalGraph:
             WHERE e.cause = ? AND e.observed_at <= ? AND e.recorded_at <= ?
               AND (e.valid_until IS NULL OR ? < e.valid_until)
               AND c.recorded_at <= ? AND f.recorded_at <= ?
+              AND NOT EXISTS (SELECT 1 FROM mc_claim_retractions r
+                              WHERE r.kind='edge' AND r.entity_id=e.id AND r.recorded_at <= ?)
+              AND NOT EXISTS (SELECT 1 FROM mc_claim_retractions r
+                              WHERE r.kind='event' AND r.entity_id=c.id AND r.recorded_at <= ?)
+              AND NOT EXISTS (SELECT 1 FROM mc_claim_retractions r
+                              WHERE r.kind='event' AND r.entity_id=f.id AND r.recorded_at <= ?)
               AND ((? AND e.evidence='observed') OR (? AND e.evidence='inferred')
                    OR (? AND e.evidence='assumed'))
             ORDER BY score DESC, e.id ASC LIMIT ?
-        """, (ts, half_life_seconds, event_id, ts, ts, ts, ts, ts, *evidence_flags, limit))
+        """, (ts, half_life_seconds, event_id, ts, ts, ts, ts, ts, ts, ts, ts, *evidence_flags, limit))
         return [
             RankedEdge(CausalEdge(key, cause, effect, confidence, _datetime(start), source, evidence,
                                   _datetime(end) if end is not None else None, _datetime(recorded)), score)
