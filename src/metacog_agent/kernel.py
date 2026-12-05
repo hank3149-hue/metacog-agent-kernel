@@ -381,7 +381,15 @@ class MetacogKernel:
                 request = self.guardrail.request_approval(spec, args, decision, goal=observation.goal)
                 # Only a literal boolean True is valid human authorization.
                 # E.g. "False" and 1 must never be interpreted as approval.
-                approved = self.guardrail.approver(request) is True
+                # Approvers can be remote/optional services; an outage or
+                # malformed implementation must fail closed, not strand earlier
+                # completed effects outside the rollback/accounting path.
+                try:
+                    approved = self.guardrail.approver(request) is True
+                except Exception as exc:
+                    approved = False
+                    self._emit("gate", "approval_error", node=node.id,
+                               tool=node.tool, exception_type=type(exc).__name__)
                 self._emit(
                     "gate",
                     "approval",

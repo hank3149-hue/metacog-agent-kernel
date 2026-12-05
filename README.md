@@ -21,6 +21,36 @@ warm: plan=memory-primed    attempts=1 confidence=0.84 steps=4
 
 ---
 
+## v0.2.2.dev3 — durable concurrent memory and optional one-time approvals
+
+The original offline kernel stays dependency-light. File-backed lesson updates now use
+SQLite writer-reserved transactions and a per-connection lock, avoiding lost
+updates when several workers share a memory database. Schema version mismatches,
+nonfinite reinforcement and unbounded decay inputs are rejected. Decay now
+covers all lessons rather than only the first display page.
+
+For operator-owned, exact-action one-time approvals, configure an optional
+`ApprovalLedger` **outside the agent's authority**. Example of the *trusted*
+operator part of an integration:
+
+```python
+from metacog_agent import ApprovalLedger, Guardrail
+
+# `request` comes from an independently computed Guardrail.request_approval.
+# The authenticated operator must inspect and approve the exact request.
+with ApprovalLedger("operator-private/approvals.sqlite") as approvals:
+    token = approvals.issue("authenticated-operator-id", request, ttl_seconds=60)
+    guardrail = Guardrail(approver=approvals.bind("authenticated-operator-id", token))
+    # Install guardrail in a kernel; the token can approve only once.
+```
+
+**This example does not authenticate an operator.** Keep grant issuance and the
+ledger file in a separate trusted host service, never accessible to planner or
+untrusted plugin Python. Never log approval tokens. The historical `approve_all`
+callback is for tests and controlled demos, not production step-up authentication.
+See `docs/hardening-audit-2026-12-06-pass7.md` for fail-first evidence and
+additional limits. NPU diagnostics remain read-only and do not measure execution.
+
 ## Table of contents
 
 0. [What shipped in 0.2](#what-shipped-in-02)

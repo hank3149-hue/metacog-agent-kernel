@@ -1,0 +1,38 @@
+{
+  "candidate": "0.2.2.dev3",
+  "baseline_main_sha": "25b1c54da61bde5c51eef0105aa2caeb853048b2",
+  "baseline": "411 passed, 1 skipped (Python 3.13.5)",
+  "local_pytest": "430 passed, 1 skipped (Python 3.13.5)",
+  "local_socket_blocked": "430 passed, 1 skipped (stdlib offline guard)",
+  "fail_first": "10 failing synthetic memory/learning boundary checks; additional failing approval callback and 210-record decay test; optional approval API absent on original",
+  "distributed_concurrency": {
+    "connections": 4,
+    "initial": 1,
+    "per_connection": 40,
+    "expected": 46,
+    "fixed": "46; tests passed",
+    "processes": 3,
+    "per_process": 15
+  },
+  "benchmark": {
+    "tasks": 4,
+    "passes": 8,
+    "success_rate": 0.75,
+    "blocked": 2,
+    "avg_attempts_first": 1.25,
+    "avg_attempts_last": 1.0,
+    "avg_actions_first": 2.5,
+    "avg_actions_last": 2.25,
+    "memory_path": "/tmp/metacog-bench-2az5si0i/memory.sqlite",
+    "elapsed_s": 0.05
+  },
+  "npu": {
+    "execution_verified": false,
+    "evidence_level": "none"
+  },
+  "local_twine_strict": "UNVERIFIED (twine not available locally; remote CI must check)",
+  "live_providers": "UNVERIFIED",
+  "real_hardware_NPU": "UNVERIFIED",
+  "remote_push_pr_merge": "UNVERIFIED until GitHub connector readback",
+  "privacy": "No private reference material supplied or included; repository hygiene detects known public patterns but does not prove no possible paraphrases"
+}

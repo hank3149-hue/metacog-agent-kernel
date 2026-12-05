@@ -18,6 +18,7 @@ import json
 import math
 import re
 import sqlite3
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -139,7 +140,8 @@ class MemoryStore:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.path, timeout=20.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self.weights = weights or RecallWeights()
         self._ensure_schema()
@@ -185,13 +187,23 @@ class MemoryStore:
             CREATE INDEX IF NOT EXISTS idx_lessons_kind ON lessons(kind);
             """
         )
-        row = self._conn.execute("SELECT COUNT(*) AS n FROM schema_info").fetchone()
-        if row["n"] == 0:
-            self._conn.execute("INSERT INTO schema_info(version) VALUES (?)", (SCHEMA_VERSION,))
-        self._conn.commit()
+        # A second process may initialise the same SQLite file concurrently:
+        # reserve a writer before inspecting the unkeyed version row.
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            rows = self._conn.execute("SELECT version FROM schema_info").fetchall()
+            if not rows:
+                self._conn.execute("INSERT INTO schema_info(version) VALUES (?)", (SCHEMA_VERSION,))
+            elif len(rows) != 1 or rows[0]["version"] != SCHEMA_VERSION:
+                raise RuntimeError("unsupported or inconsistent memory schema version")
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def __enter__(self) -> "MemoryStore":
         return self
@@ -203,150 +215,201 @@ class MemoryStore:
     # writes
     # ------------------------------------------------------------------ #
     def add_episode(self, episode: Episode) -> Episode:
-        if not episode.tokens:
-            step_tools = " ".join(str(step.get("tool", "")) for step in episode.steps)
-            episode.tokens = term_counts(f"{episode.goal} {episode.intent} {step_tools} {' '.join(episode.tags)}")
-        payload = json.dumps(episode.to_dict(), ensure_ascii=False)
-        self._conn.execute(
-            """
-            INSERT INTO episodes
-                (id, goal, intent, outcome, reward, confidence, created_at, tokens, payload)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                episode.id,
-                episode.goal,
-                episode.intent,
-                episode.outcome.value,
-                episode.reward,
-                episode.confidence,
-                episode.created_at,
-                json.dumps(episode.tokens),
-                payload,
-            ),
-        )
-        self._conn.commit()
+        """Persist an immutable run ID; serialized even with shared connections."""
+        with self._lock:
+            if not episode.tokens:
+                step_tools = " ".join(str(step.get("tool", "")) for step in episode.steps)
+                episode.tokens = term_counts(f"{episode.goal} {episode.intent} {step_tools} {' '.join(episode.tags)}")
+            payload = json.dumps(episode.to_dict(), ensure_ascii=False)
+            self._conn.execute(
+                """
+                INSERT INTO episodes
+                    (id, goal, intent, outcome, reward, confidence, created_at, tokens, payload)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (episode.id, episode.goal, episode.intent, episode.outcome.value,
+                 episode.reward, episode.confidence, episode.created_at,
+                 json.dumps(episode.tokens), payload),
+            )
+            self._conn.commit()
         return episode
 
     def upsert_lesson(self, lesson: Lesson) -> Lesson:
-        existing = self.get_lesson(lesson.key)
-        if existing is None:
-            merged = lesson
-        else:
-            successes = existing.successes + lesson.successes
-            failures = existing.failures + lesson.failures
-            evidence = successes + failures
-            target = (successes / evidence) if evidence else lesson.weight
-            merged = Lesson(
-                key=existing.key,
-                kind=existing.kind,
-                trigger=existing.trigger,
-                advice=lesson.advice if len(lesson.advice) > len(existing.advice) else existing.advice,
-                weight=round(existing.weight + 0.4 * (target - existing.weight), 4),
-                successes=successes,
-                failures=failures,
-                last_seen=lesson.last_seen,
-                tags=sorted(set(existing.tags) | set(lesson.tags)),
-                payload={**existing.payload, **lesson.payload},
-            )
-        self._conn.execute(
-            """
-            INSERT OR REPLACE INTO lessons
-                (key, kind, trigger, weight, successes, failures, last_seen, payload)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                merged.key,
-                merged.kind,
-                merged.trigger,
-                merged.weight,
-                merged.successes,
-                merged.failures,
-                merged.last_seen,
-                json.dumps(merged.to_dict(), ensure_ascii=False),
-            ),
-        )
-        self._conn.commit()
-        return merged
+        """Merge evidence inside a reserved SQLite write transaction.
+
+        A read followed by a write without BEGIN IMMEDIATE can lose successes
+        across independent processes even when every individual UPDATE commits.
+        """
+        if not isinstance(lesson, Lesson) or not isinstance(lesson.key, str) or not lesson.key.strip():
+            raise ValueError("lesson requires a nonempty key")
+        if (isinstance(lesson.weight, bool) or not isinstance(lesson.weight, (float, int))
+                or not math.isfinite(lesson.weight) or not 0 <= lesson.weight <= 1):
+            raise ValueError("lesson weight must be finite and in [0,1]")
+        if (type(lesson.successes) is not int or lesson.successes < 0
+                or type(lesson.failures) is not int or lesson.failures < 0):
+            raise ValueError("lesson evidence counts must be nonnegative integers")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self.get_lesson(lesson.key)
+                if existing is None:
+                    merged = lesson
+                else:
+                    successes = existing.successes + lesson.successes
+                    failures = existing.failures + lesson.failures
+                    evidence = successes + failures
+                    target = (successes / evidence) if evidence else lesson.weight
+                    merged = Lesson(
+                        key=existing.key,
+                        kind=existing.kind,
+                        trigger=existing.trigger,
+                        advice=lesson.advice if len(lesson.advice) > len(existing.advice) else existing.advice,
+                        weight=round(existing.weight + 0.4 * (target - existing.weight), 4),
+                        successes=successes,
+                        failures=failures,
+                        last_seen=lesson.last_seen,
+                        tags=sorted(set(existing.tags) | set(lesson.tags)),
+                        payload={**existing.payload, **lesson.payload},
+                    )
+                self._conn.execute(
+                    """
+                    INSERT INTO lessons
+                        (key, kind, trigger, weight, successes, failures, last_seen, payload)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        kind=excluded.kind, trigger=excluded.trigger, weight=excluded.weight,
+                        successes=excluded.successes, failures=excluded.failures,
+                        last_seen=excluded.last_seen, payload=excluded.payload
+                    """,
+                    (merged.key, merged.kind, merged.trigger, merged.weight, merged.successes,
+                     merged.failures, merged.last_seen,
+                     json.dumps(merged.to_dict(), ensure_ascii=False, allow_nan=False)),
+                )
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
+            return merged
 
     def reinforce(self, key: str, success: bool, amount: float = 0.2) -> Lesson | None:
-        """Nudge a lesson's weight after it was actually used."""
-        lesson = self.get_lesson(key)
-        if lesson is None:
-            return None
-        if success:
-            lesson.successes += 1
-            lesson.weight = min(1.0, lesson.weight + amount)
-        else:
-            lesson.failures += 1
-            lesson.weight = max(0.0, lesson.weight - amount)
-        lesson.last_seen = utcnow()
-        self._conn.execute(
-            "UPDATE lessons SET weight=?, successes=?, failures=?, last_seen=?, payload=? WHERE key=?",
-            (
-                lesson.weight,
-                lesson.successes,
-                lesson.failures,
-                lesson.last_seen,
-                json.dumps(lesson.to_dict(), ensure_ascii=False),
-                key,
-            ),
-        )
-        self._conn.commit()
-        return lesson
+        """Atomically adjust the evidence count and weight of an existing lesson."""
+        if type(success) is not bool:
+            raise ValueError("reinforcement success must be a boolean")
+        if (type(amount) not in (int, float) or not math.isfinite(amount) or amount < 0):
+            raise ValueError("reinforcement amount must be finite and nonnegative")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                lesson = self.get_lesson(key)
+                if lesson is None:
+                    self._conn.rollback()
+                    return None
+                if success:
+                    lesson.successes += 1
+                    lesson.weight = min(1.0, lesson.weight + amount)
+                else:
+                    lesson.failures += 1
+                    lesson.weight = max(0.0, lesson.weight - amount)
+                lesson.last_seen = utcnow()
+                self._conn.execute(
+                    "UPDATE lessons SET weight=?, successes=?, failures=?, last_seen=?, payload=? WHERE key=?",
+                    (lesson.weight, lesson.successes, lesson.failures, lesson.last_seen,
+                     json.dumps(lesson.to_dict(), ensure_ascii=False, allow_nan=False), key),
+                )
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
+            return lesson
 
     def decay(self, halflife_days: float = 30.0) -> int:
-        """Apply exponential forgetting to every lesson; returns rows touched."""
-        touched = 0
-        for lesson in self.lessons():
-            factor = 0.5 ** (_age_days(lesson.last_seen) / halflife_days)
-            new_weight = round(lesson.weight * factor, 4)
-            if new_weight < lesson.weight:
-                self._conn.execute(
-                    "UPDATE lessons SET weight=?, payload=? WHERE key=?",
-                    (new_weight, json.dumps({**lesson.to_dict(), "weight": new_weight}, ensure_ascii=False), lesson.key),
-                )
-                touched += 1
-        self._conn.commit()
-        return touched
+        """Apply bounded, atomic exponential forgetting across the complete store."""
+        if (type(halflife_days) not in (int, float)
+                or not math.isfinite(halflife_days) or halflife_days <= 0):
+            raise ValueError("halflife_days must be finite and positive")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                touched = 0
+                # Scan the *entire* store in bounded keyset pages, instead
+                # of silently applying only the display API's first 200 rows.
+                cursor_key = ""
+                while True:
+                    rows = self._conn.execute(
+                        "SELECT key, payload FROM lessons WHERE key > ? ORDER BY key LIMIT 256",
+                        (cursor_key,),
+                    ).fetchall()
+                    if not rows:
+                        break
+                    for row in rows:
+                        lesson = Lesson.from_dict(json.loads(row["payload"]))
+                        factor = 0.5 ** (_age_days(lesson.last_seen) / halflife_days)
+                        new_weight = round(lesson.weight * factor, 4)
+                        if new_weight < lesson.weight:
+                            self._conn.execute(
+                                "UPDATE lessons SET weight=?, payload=? WHERE key=?",
+                                (new_weight, json.dumps({**lesson.to_dict(), "weight": new_weight}, ensure_ascii=False), lesson.key),
+                            )
+                            touched += 1
+                    cursor_key = rows[-1]["key"]
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
+            return touched
 
     def forget(self, min_weight: float = 0.05) -> int:
-        """Delete lessons whose weight has decayed below the floor."""
-        cursor = self._conn.execute("DELETE FROM lessons WHERE weight < ?", (min_weight,))
-        self._conn.commit()
-        return int(cursor.rowcount or 0)
+        """Delete obsolete lessons under a bounded threshold."""
+        if (type(min_weight) not in (int, float) or not math.isfinite(min_weight)
+                or not 0 <= min_weight <= 1):
+            raise ValueError("min_weight must be finite and in [0,1]")
+        with self._lock:
+            cursor = self._conn.execute("DELETE FROM lessons WHERE weight < ?", (min_weight,))
+            self._conn.commit()
+            return int(cursor.rowcount or 0)
 
     def clear(self) -> None:
-        self._conn.executescript("DELETE FROM episodes; DELETE FROM lessons;")
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute("DELETE FROM episodes")
+                self._conn.execute("DELETE FROM lessons")
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
 
     # ------------------------------------------------------------------ #
     # reads
     # ------------------------------------------------------------------ #
     def get_episode(self, episode_id: str) -> Episode | None:
-        row = self._conn.execute("SELECT payload FROM episodes WHERE id=?", (episode_id,)).fetchone()
-        return Episode.from_dict(json.loads(row["payload"])) if row else None
+        with self._lock:
+            row = self._conn.execute("SELECT payload FROM episodes WHERE id=?", (episode_id,)).fetchone()
+            return Episode.from_dict(json.loads(row["payload"])) if row else None
 
     def get_lesson(self, key: str) -> Lesson | None:
-        row = self._conn.execute("SELECT payload FROM lessons WHERE key=?", (key,)).fetchone()
-        return Lesson.from_dict(json.loads(row["payload"])) if row else None
+        with self._lock:
+            row = self._conn.execute("SELECT payload FROM lessons WHERE key=?", (key,)).fetchone()
+            return Lesson.from_dict(json.loads(row["payload"])) if row else None
 
     def episodes(self, limit: int = 50) -> list[Episode]:
-        rows = self._conn.execute(
-            "SELECT payload FROM episodes ORDER BY created_at DESC LIMIT ?", (limit,)
-        ).fetchall()
-        return [Episode.from_dict(json.loads(row["payload"])) for row in rows]
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT payload FROM episodes ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [Episode.from_dict(json.loads(row["payload"])) for row in rows]
 
     def lessons(self, kind: str | None = None, limit: int = 200) -> list[Lesson]:
-        if kind:
-            rows = self._conn.execute(
-                "SELECT payload FROM lessons WHERE kind=? ORDER BY weight DESC LIMIT ?", (kind, limit)
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT payload FROM lessons ORDER BY weight DESC LIMIT ?", (limit,)
-            ).fetchall()
-        return [Lesson.from_dict(json.loads(row["payload"])) for row in rows]
+        with self._lock:
+            if kind:
+                rows = self._conn.execute(
+                    "SELECT payload FROM lessons WHERE kind=? ORDER BY weight DESC LIMIT ?", (kind, limit)
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT payload FROM lessons ORDER BY weight DESC LIMIT ?", (limit,)
+                ).fetchall()
+            return [Lesson.from_dict(json.loads(row["payload"])) for row in rows]
 
     def _corpus_vectors(self) -> tuple[list[tuple[dict[str, int], Any]], dict[str, float]]:
         episodes = self.episodes(limit=500)
