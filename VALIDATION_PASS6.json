@@ -1,0 +1,25 @@
+{
+  "version": "0.2.2.dev2",
+  "date_kst": "2026-12-06",
+  "baseline_main": "e6c8c53c16fdb6a70daaa0f63fe18c04976b2158",
+  "baseline_local": "405 passed, 1 skipped",
+  "fail_first": "6 synthetic regressions failed on baseline",
+  "local_python": "3.13.5",
+  "candidate_local": "411 passed, 1 skipped",
+  "socket_guard_local": "411 passed, 1 skipped",
+  "sdist_extracted": "411 passed, 1 skipped",
+  "wheel_clean_venv": "metacog-agent 0.2.2.dev2",
+  "benchmark": {
+    "tasks": 4,
+    "passes": 8,
+    "success_rate": 0.75,
+    "blocked": 2
+  },
+  "not_verified": [
+    "live provider calls",
+    "actual NPU inference",
+    "hostile in-process Python isolation",
+    "GitHub remote CI until connector readback",
+    "Twine strict locally"
+  ]
+}

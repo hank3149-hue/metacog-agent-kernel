@@ -238,7 +238,7 @@ R = base(tool) + 0.08 (overwrites an existing file) + 0.10 (payload > 20 KB)
 | LOW | `< 0.30` | allow when confidence ≥ `min_confidence` |
 | MEDIUM | `0.30 – 0.60` | allow only at high confidence; otherwise ASK |
 | HIGH | `0.60 – 0.85` | always ASK (human or `--yes`) |
-| CRITICAL | `≥ 0.85` | DENY unless `allow_critical=True` |
+| CRITICAL | `≥ 0.85` | DENY by default; with `allow_critical=True`, ASK per-call approval (not unattended ALLOW) |
 
 Two hard stops sit above the tiers: a tool in `blocked_tools` (`remove_path` by default) is denied
 before scoring, and confidence below the hard floor (`0.30`) denies any action. A path that resolves
@@ -643,3 +643,22 @@ The optional comparison uses only memory-local content fingerprints and does not
 upload source text. Pattern and fingerprint scans cannot prove the absence of
 unrecognisable, modified, short or encrypted private excerpts. See
 `docs/hardening-audit-2026-12-06-pass5.md` for counterexamples and limits.
+
+
+### Execution capability attenuation (0.2.2.dev2)
+
+A tool marked `READ` or `NONE` receives a **read-only framework sandbox
+view** on the `ToolSpec.run`/registry execution path. The async read executor
+uses the same write restriction; its operator-authorised network flag remains
+available to explicitly allowlisted external-read bindings. This attenuates
+**framework API capabilities** only. Python code loaded into the process can
+still call `open()`, `socket`, or native extensions directly. **Never treat an
+untrusted in-process plugin as isolated.** Use OS/container process isolation,
+restricted filesystem mounts, and egress controls for hostile code.
+
+With `allow_critical=True`, CRITICAL actions remain `ASK`: the policy flag
+only enables an explicit per-call approval step; it does not grant unattended
+execution. Approval-request arguments use nested value snapshots to avoid
+accidental mutation by a callback. Episode IDs are append-only: duplicate IDs
+fail rather than rewriting earlier evidence. Existing episode histories remain
+readable without a database migration.

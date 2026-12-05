@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "metacog-agent-kernel"
-version = "0.2.2.dev1"
+version = "0.2.2.dev2"
 description = "A metacognitive, self-evolving agent kernel: DAG planning, risk-gated action, verification, and dual memory."
 readme = "README.md"
 requires-python = ">=3.10"

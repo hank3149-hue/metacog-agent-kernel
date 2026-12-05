@@ -203,7 +203,8 @@ def test_async_read_binding_and_placeholder(tmp_path):
     registry = ToolRegistry([ToolSpec("read", lambda *_: pytest.fail("sync fallback"))])
 
     async def read(ctx, args):
-        assert ctx.sandbox is sandbox
+        assert ctx.sandbox.root == sandbox.root
+        assert ctx.sandbox.allow_write is False
         return {"value": args["value"]}
 
     nodes = (TaskNode("a", "read", args={"value": 3}),

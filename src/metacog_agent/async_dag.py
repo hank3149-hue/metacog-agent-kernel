@@ -207,7 +207,9 @@ async def execute_readonly_dag(
         raise ValueError("guardrail and read executor must use the same sandbox")
     allowed = frozenset(allowed_tools)
     bindings = dict(async_bindings or {})
-    context = ToolContext(sandbox=sandbox, dry_run=guardrail.policy.dry_run)
+    # Native async bindings bypass ToolSpec.run; attenuate their context too.
+    # A read-only DAG may never inherit write or external network capability.
+    context = ToolContext(sandbox=sandbox.readonly_view(keep_network=True), dry_run=guardrail.policy.dry_run)
 
     def prepare(node: TaskNode, deps: Mapping[str, Any]) -> PreparedNode:
         if node.tool not in allowed or node.tool not in registry:
