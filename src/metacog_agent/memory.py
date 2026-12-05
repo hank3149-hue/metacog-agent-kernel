@@ -1,0 +1,621 @@
+"""Dual memory: episodic experience (SQLite) plus a semantic policy store.
+
+Two things are remembered, for two different reasons:
+
+* **Episodes** — what happened on one run (goal, outcome, steps, reward). They
+  are recalled by similarity so the planner can warm-start a familiar task.
+* **Lessons** — distilled rules ("when a named file is missing, locate it
+  first") with a weight that rises on reinforcement and falls with disuse.
+
+Recall uses TF-IDF cosine similarity over a sparse token bag, blended with
+recency and outcome prior. The scoring formula is documented in the README and
+implemented in :meth:`MemoryStore.recall_episodes`.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+from .models import ActionRecord, Episode, Lesson, Outcome, utcnow
+
+__all__ = [
+    "MemoryStore",
+    "derive_lessons",
+    "tokenize",
+    "term_counts",
+]
+
+SCHEMA_VERSION = 1
+
+_STOPWORDS = {
+    "a", "an", "the", "and", "or", "but", "if", "then", "than", "so", "to", "of",
+    "in", "on", "at", "for", "with", "from", "by", "as", "is", "are", "was",
+    "were", "be", "been", "being", "it", "its", "this", "that", "these", "those",
+    "i", "we", "you", "they", "he", "she", "my", "our", "your", "their", "me",
+    "us", "them", "do", "does", "did", "can", "will", "would", "should", "could",
+    "please", "into", "about", "all", "any", "some", "not", "no", "yes",
+}
+
+_TOKEN_RE = re.compile(r"[0-9a-zA-Z가-힣_]+")
+
+
+def _stem(word: str) -> str:
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        return word[:-1]
+    return word
+
+
+def tokenize(text: str) -> list[str]:
+    """Lowercase, split, drop stopwords and crudely singularise."""
+    tokens: list[str] = []
+    for raw in _TOKEN_RE.findall((text or "").lower()):
+        if raw in _STOPWORDS or len(raw) <= 1:
+            continue
+        tokens.append(_stem(raw))
+    return tokens
+
+
+def term_counts(text: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for token in tokenize(text):
+        counts[token] = counts.get(token, 0) + 1
+    return counts
+
+
+def _idf(documents: Sequence[dict[str, int]]) -> dict[str, float]:
+    total = len(documents) or 1
+    document_frequency: dict[str, int] = {}
+    for document in documents:
+        for token in document:
+            document_frequency[token] = document_frequency.get(token, 0) + 1
+    return {
+        token: math.log((total + 1) / (frequency + 1)) + 1.0
+        for token, frequency in document_frequency.items()
+    }
+
+
+def _weighted_vector(counts: dict[str, int], idf: dict[str, float]) -> dict[str, float]:
+    return {token: (1.0 + math.log(count)) * idf.get(token, 1.0) for token, count in counts.items()}
+
+
+def cosine_similarity(a: dict[str, float], b: dict[str, float]) -> float:
+    if not a or not b:
+        return 0.0
+    shared = set(a) & set(b)
+    numerator = sum(a[token] * b[token] for token in shared)
+    if numerator == 0.0:
+        return 0.0
+    norm_a = math.sqrt(sum(value * value for value in a.values()))
+    norm_b = math.sqrt(sum(value * value for value in b.values()))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return numerator / (norm_a * norm_b)
+
+
+def _age_days(timestamp: str) -> float:
+    try:
+        moment = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return 0.0
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    delta = datetime.now(timezone.utc) - moment
+    return max(0.0, delta.total_seconds() / 86_400.0)
+
+
+@dataclass
+class RecallWeights:
+    """Weights of the recall blend. Exposed so experiments can retune them."""
+
+    similarity: float = 0.60
+    recency: float = 0.20
+    outcome: float = 0.10
+    weight: float = 0.10
+    halflife_days: float = 30.0
+
+    def score(self, similarity: float, timestamp: str, prior: float) -> float:
+        recency = 0.5 ** (_age_days(timestamp) / self.halflife_days)
+        return (
+            self.similarity * similarity
+            + self.recency * recency
+            + self.outcome * prior
+            + self.weight * prior
+        )
+
+
+class MemoryStore:
+    """SQLite-backed semantic + episodic memory shared by every run."""
+
+    def __init__(self, path: str | Path = ":memory:", *, weights: RecallWeights | None = None) -> None:
+        self.path = str(path)
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self.weights = weights or RecallWeights()
+        self._ensure_schema()
+
+    # ------------------------------------------------------------------ #
+    # storage
+    # ------------------------------------------------------------------ #
+    def _ensure_schema(self) -> None:
+        self._conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS schema_info (version INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS episodes (
+                id TEXT PRIMARY KEY,
+                goal TEXT NOT NULL,
+                intent TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                reward REAL NOT NULL,
+                confidence REAL NOT NULL,
+                created_at TEXT NOT NULL,
+                tokens TEXT NOT NULL,
+                payload TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS lessons (
+                key TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                weight REAL NOT NULL,
+                successes INTEGER NOT NULL,
+                failures INTEGER NOT NULL,
+                last_seen TEXT NOT NULL,
+                payload TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_episodes_created ON episodes(created_at);
+            CREATE INDEX IF NOT EXISTS idx_lessons_kind ON lessons(kind);
+            """
+        )
+        row = self._conn.execute("SELECT COUNT(*) AS n FROM schema_info").fetchone()
+        if row["n"] == 0:
+            self._conn.execute("INSERT INTO schema_info(version) VALUES (?)", (SCHEMA_VERSION,))
+        self._conn.commit()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> "MemoryStore":
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()
+
+    # ------------------------------------------------------------------ #
+    # writes
+    # ------------------------------------------------------------------ #
+    def add_episode(self, episode: Episode) -> Episode:
+        if not episode.tokens:
+            step_tools = " ".join(str(step.get("tool", "")) for step in episode.steps)
+            episode.tokens = term_counts(f"{episode.goal} {episode.intent} {step_tools} {' '.join(episode.tags)}")
+        payload = json.dumps(episode.to_dict(), ensure_ascii=False)
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO episodes
+                (id, goal, intent, outcome, reward, confidence, created_at, tokens, payload)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                episode.id,
+                episode.goal,
+                episode.intent,
+                episode.outcome.value,
+                episode.reward,
+                episode.confidence,
+                episode.created_at,
+                json.dumps(episode.tokens),
+                payload,
+            ),
+        )
+        self._conn.commit()
+        return episode
+
+    def upsert_lesson(self, lesson: Lesson) -> Lesson:
+        existing = self.get_lesson(lesson.key)
+        if existing is None:
+            merged = lesson
+        else:
+            successes = existing.successes + lesson.successes
+            failures = existing.failures + lesson.failures
+            evidence = successes + failures
+            target = (successes / evidence) if evidence else lesson.weight
+            merged = Lesson(
+                key=existing.key,
+                kind=existing.kind,
+                trigger=existing.trigger,
+                advice=lesson.advice if len(lesson.advice) > len(existing.advice) else existing.advice,
+                weight=round(existing.weight + 0.4 * (target - existing.weight), 4),
+                successes=successes,
+                failures=failures,
+                last_seen=lesson.last_seen,
+                tags=sorted(set(existing.tags) | set(lesson.tags)),
+                payload={**existing.payload, **lesson.payload},
+            )
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO lessons
+                (key, kind, trigger, weight, successes, failures, last_seen, payload)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                merged.key,
+                merged.kind,
+                merged.trigger,
+                merged.weight,
+                merged.successes,
+                merged.failures,
+                merged.last_seen,
+                json.dumps(merged.to_dict(), ensure_ascii=False),
+            ),
+        )
+        self._conn.commit()
+        return merged
+
+    def reinforce(self, key: str, success: bool, amount: float = 0.2) -> Lesson | None:
+        """Nudge a lesson's weight after it was actually used."""
+        lesson = self.get_lesson(key)
+        if lesson is None:
+            return None
+        if success:
+            lesson.successes += 1
+            lesson.weight = min(1.0, lesson.weight + amount)
+        else:
+            lesson.failures += 1
+            lesson.weight = max(0.0, lesson.weight - amount)
+        lesson.last_seen = utcnow()
+        self._conn.execute(
+            "UPDATE lessons SET weight=?, successes=?, failures=?, last_seen=?, payload=? WHERE key=?",
+            (
+                lesson.weight,
+                lesson.successes,
+                lesson.failures,
+                lesson.last_seen,
+                json.dumps(lesson.to_dict(), ensure_ascii=False),
+                key,
+            ),
+        )
+        self._conn.commit()
+        return lesson
+
+    def decay(self, halflife_days: float = 30.0) -> int:
+        """Apply exponential forgetting to every lesson; returns rows touched."""
+        touched = 0
+        for lesson in self.lessons():
+            factor = 0.5 ** (_age_days(lesson.last_seen) / halflife_days)
+            new_weight = round(lesson.weight * factor, 4)
+            if new_weight < lesson.weight:
+                self._conn.execute(
+                    "UPDATE lessons SET weight=?, payload=? WHERE key=?",
+                    (new_weight, json.dumps({**lesson.to_dict(), "weight": new_weight}, ensure_ascii=False), lesson.key),
+                )
+                touched += 1
+        self._conn.commit()
+        return touched
+
+    def forget(self, min_weight: float = 0.05) -> int:
+        """Delete lessons whose weight has decayed below the floor."""
+        cursor = self._conn.execute("DELETE FROM lessons WHERE weight < ?", (min_weight,))
+        self._conn.commit()
+        return int(cursor.rowcount or 0)
+
+    def clear(self) -> None:
+        self._conn.executescript("DELETE FROM episodes; DELETE FROM lessons;")
+        self._conn.commit()
+
+    # ------------------------------------------------------------------ #
+    # reads
+    # ------------------------------------------------------------------ #
+    def get_episode(self, episode_id: str) -> Episode | None:
+        row = self._conn.execute("SELECT payload FROM episodes WHERE id=?", (episode_id,)).fetchone()
+        return Episode.from_dict(json.loads(row["payload"])) if row else None
+
+    def get_lesson(self, key: str) -> Lesson | None:
+        row = self._conn.execute("SELECT payload FROM lessons WHERE key=?", (key,)).fetchone()
+        return Lesson.from_dict(json.loads(row["payload"])) if row else None
+
+    def episodes(self, limit: int = 50) -> list[Episode]:
+        rows = self._conn.execute(
+            "SELECT payload FROM episodes ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [Episode.from_dict(json.loads(row["payload"])) for row in rows]
+
+    def lessons(self, kind: str | None = None, limit: int = 200) -> list[Lesson]:
+        if kind:
+            rows = self._conn.execute(
+                "SELECT payload FROM lessons WHERE kind=? ORDER BY weight DESC LIMIT ?", (kind, limit)
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT payload FROM lessons ORDER BY weight DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [Lesson.from_dict(json.loads(row["payload"])) for row in rows]
+
+    def _corpus_vectors(self) -> tuple[list[tuple[dict[str, int], Any]], dict[str, float]]:
+        episodes = self.episodes(limit=500)
+        lessons = self.lessons(limit=500)
+        documents: list[tuple[dict[str, int], Any]] = [(episode.tokens, episode) for episode in episodes]
+        for lesson in lessons:
+            documents.append((lesson.payload.get("tokens") or term_counts(f"{lesson.trigger} {lesson.advice}"), lesson))
+        idf = _idf([tokens for tokens, _ in documents])
+        return documents, idf
+
+    def recall_episodes(
+        self, query: str, k: int = 4, *, min_score: float = 0.0
+    ) -> list[tuple[Episode, float]]:
+        """Top-k episodes by blended similarity / recency / outcome score."""
+        episodes = self.episodes(limit=500)
+        if not episodes:
+            return []
+        documents = [episode.tokens or term_counts(episode.goal) for episode in episodes]
+        idf = _idf(documents)
+        query_vector = _weighted_vector(term_counts(query), idf)
+        scored: list[tuple[Episode, float]] = []
+        for episode, tokens in zip(episodes, documents):
+            similarity = cosine_similarity(query_vector, _weighted_vector(tokens, idf))
+            score = self.weights.score(similarity, episode.created_at, episode.reward)
+            if score >= min_score:
+                scored.append((episode, round(score, 4)))
+        scored.sort(key=lambda item: item[1], reverse=True)
+        return scored[:k]
+
+    def recall_lessons(
+        self, query: str, k: int = 6, *, kinds: Iterable[str] | None = None, min_score: float = 0.0
+    ) -> list[tuple[Lesson, float]]:
+        """Top-k lessons by similarity, recency and learned weight."""
+        candidates = [lesson for lesson in self.lessons(limit=500)]
+        if kinds:
+            allowed = set(kinds)
+            candidates = [lesson for lesson in candidates if lesson.kind in allowed]
+        if not candidates:
+            return []
+        documents = [term_counts(f"{lesson.trigger} {lesson.advice}") for lesson in candidates]
+        idf = _idf(documents)
+        query_vector = _weighted_vector(term_counts(query), idf)
+        scored: list[tuple[Lesson, float]] = []
+        for lesson, tokens in zip(candidates, documents):
+            similarity = cosine_similarity(query_vector, _weighted_vector(tokens, idf))
+            score = self.weights.score(similarity, lesson.last_seen, lesson.weight)
+            if score >= min_score:
+                scored.append((lesson, round(score, 4)))
+        scored.sort(key=lambda item: item[1], reverse=True)
+        return scored[:k]
+
+    # ------------------------------------------------------------------ #
+    # introspection
+    # ------------------------------------------------------------------ #
+    def stats(self) -> dict[str, Any]:
+        episodes = self.episodes(limit=1000)
+        lessons = self.lessons(limit=1000)
+        successes = sum(1 for episode in episodes if episode.outcome is Outcome.SUCCESS)
+        tool_usage: dict[str, int] = {}
+        for episode in episodes:
+            for step in episode.steps:
+                tool = str(step.get("tool", ""))
+                tool_usage[tool] = tool_usage.get(tool, 0) + 1
+        return {
+            "database": self.path,
+            "episodes": len(episodes),
+            "lessons": len(lessons),
+            "policies": sum(1 for lesson in lessons if lesson.kind == "policy"),
+            "skills": sum(1 for lesson in lessons if lesson.kind == "skill"),
+            "success_rate": round(successes / len(episodes), 3) if episodes else 0.0,
+            "avg_reward": round(sum(e.reward for e in episodes) / len(episodes), 3) if episodes else 0.0,
+            "avg_confidence": round(sum(e.confidence for e in episodes) / len(episodes), 3) if episodes else 0.0,
+            "avg_lesson_weight": round(sum(l.weight for l in lessons) / len(lessons), 3) if lessons else 0.0,
+            "tool_usage": dict(sorted(tool_usage.items(), key=lambda kv: kv[1], reverse=True)),
+        }
+
+    def export(self) -> dict[str, Any]:
+        return {
+            "version": SCHEMA_VERSION,
+            "exported_at": utcnow(),
+            "episodes": [episode.to_dict() for episode in self.episodes(limit=1000)],
+            "lessons": [lesson.to_dict() for lesson in self.lessons(kind=None, limit=1000)],
+        }
+
+    def export_markdown(self) -> str:
+        stats = self.stats()
+        lines = [
+            "# Metacog memory report",
+            "",
+            f"* database: `{stats['database']}`",
+            f"* episodes: **{stats['episodes']}**  (success rate {stats['success_rate']:.0%})",
+            f"* lessons: **{stats['lessons']}**  ({stats['policies']} policies, {stats['skills']} skills)",
+            f"* average lesson weight: {stats['avg_lesson_weight']}",
+            "",
+            "## Lessons",
+            "",
+            "| key | kind | weight | evidence | advice |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for lesson in self.lessons(limit=50):
+            lines.append(
+                f"| `{lesson.key}` | {lesson.kind} | {lesson.weight:.2f} | "
+                f"{lesson.successes}/{lesson.failures} | {lesson.advice[:90]} |"
+            )
+        lines.append("")
+        lines.append("## Recent episodes")
+        lines.append("")
+        lines.append("| id | goal | outcome | reward | steps |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for episode in self.episodes(limit=20):
+            lines.append(
+                f"| `{episode.id}` | {episode.goal[:60]} | {episode.outcome.value} | "
+                f"{episode.reward:.2f} | {len(episode.steps)} |"
+            )
+        return "\n".join(lines) + "\n"
+
+
+# --------------------------------------------------------------------------- #
+# lesson extraction (the "self-evolution" step)
+# --------------------------------------------------------------------------- #
+def _error_pattern(path: str) -> str:
+    stem = Path(path).stem if path else "file"
+    for separator in ("_", "-", "."):
+        stem = stem.split(separator)[0]
+    return f"{stem}*" if stem else "*"
+
+
+def derive_lessons(
+    goal: str,
+    intent: str,
+    actions: Sequence[ActionRecord],
+    critique: Any,
+    *,
+    success: bool,
+) -> list[Lesson]:
+    """Distil reusable policies and skills from one attempt.
+
+    A lesson is only useful if it changes a future plan, so every rule here
+    records a machine-readable payload that :class:`HeuristicPlanner` can apply.
+    """
+    lessons: list[Lesson] = []
+    now = utcnow()
+    steps_tools = [record.step.tool for record in actions if record.ok]
+
+    for record in actions:
+        if record.denied:
+            lessons.append(
+                Lesson(
+                    key=f"policy:approval:{record.step.tool}",
+                    kind="policy",
+                    trigger=f"{intent} {record.step.tool} approval safety {goal}",
+                    advice=(
+                        f"`{record.step.tool}` is gated: prepare a read-only plan, explain the exact "
+                        f"change, and request approval before calling it."
+                    ),
+                    weight=0.7,
+                    successes=1,
+                    last_seen=now,
+                    tags=["policy", intent, "safety"],
+                    payload={"intent": intent, "requires_approval": True, "tool": record.step.tool},
+                )
+            )
+            continue
+
+        if record.ok:
+            continue
+
+        error = (record.error or "").lower()
+        if "no such file" in error or "not found" in error:
+            target = str(record.step.args.get("path", ""))
+            pattern = _error_pattern(target)
+            lessons.append(
+                Lesson(
+                    key=f"policy:resolve-missing:{record.step.tool}",
+                    kind="policy",
+                    trigger=f"missing file path {target} {intent} {goal}",
+                    advice=(
+                        f"When a requested path does not exist, locate it with `list_files(pattern='{pattern}')` "
+                        f"before reading, instead of trusting the path in the goal."
+                    ),
+                    weight=0.68,
+                    successes=1,
+                    last_seen=now,
+                    tags=["policy", intent, "path-resolution"],
+                    payload={
+                        "intent": intent,
+                        "resolve_basename": True,
+                        "pattern": pattern,
+                        "failed_tool": record.step.tool,
+                    },
+                )
+            )
+        elif "escapes the sandbox" in error or "disabled" in error or "read-only" in error:
+            lessons.append(
+                Lesson(
+                    key="policy:sandbox-boundary",
+                    kind="policy",
+                    trigger=f"sandbox boundary {record.step.tool} {goal}",
+                    advice=(
+                        "Stay inside the workspace root: paths are resolved against the sandbox and a "
+                        "refusal means the plan, not the boundary, has to change."
+                    ),
+                    weight=0.6,
+                    successes=1,
+                    last_seen=now,
+                    tags=["policy", "safety"],
+                    payload={"intent": intent, "stay_in_sandbox": True},
+                )
+            )
+        else:
+            lessons.append(
+                Lesson(
+                    key=f"policy:precondition:{record.step.tool}",
+                    kind="policy",
+                    trigger=f"tool failure {record.step.tool} {intent} {goal}",
+                    advice=(
+                        f"`{record.step.tool}` failed ({record.error}); verify its preconditions with a "
+                        f"read-only step before calling it again."
+                    ),
+                    weight=0.5,
+                    successes=1,
+                    last_seen=now,
+                    tags=["policy", intent, "precondition"],
+                    payload={"intent": intent, "failed_tool": record.step.tool, "verify_first": True},
+                )
+            )
+
+    if success and steps_tools:
+        chain = ">".join(steps_tools)
+        lessons.append(
+            Lesson(
+                key=f"skill:{intent}:{chain}",
+                kind="skill",
+                trigger=f"{intent} {' '.join(steps_tools)} {goal}",
+                advice=f"Working tool sequence for '{intent}' tasks: {' -> '.join(steps_tools)}.",
+                weight=0.62,
+                successes=1,
+                last_seen=now,
+                tags=["skill", intent],
+                payload={"intent": intent, "steps": steps_tools},
+            )
+        )
+        failed_before = any(not record.ok and not record.denied for record in actions)
+        if failed_before:
+            lessons.append(
+                Lesson(
+                    key=f"skill:recovery:{intent}",
+                    kind="skill",
+                    trigger=f"recovery after failure {intent} {goal}",
+                    advice=(
+                        f"'{intent}' tasks recover reliably by discovering the file name first, then "
+                        f"reading -> analysing -> writing."
+                    ),
+                    weight=0.75,
+                    successes=1,
+                    last_seen=now,
+                    tags=["skill", intent, "recovery"],
+                    payload={"intent": intent, "steps": steps_tools, "recovery": True},
+                )
+            )
+
+    if not success and critique is not None:
+        failed_criteria = getattr(critique, "failed_criteria", None) or []
+        if failed_criteria:
+            lessons.append(
+                Lesson(
+                    key=f"policy:verification:{intent}",
+                    kind="policy",
+                    trigger=f"verification criteria unmet {intent} {goal}",
+                    advice=(
+                        "Check the success criteria before finishing: a written file is not a finished "
+                        "task unless the criteria that define it are satisfied."
+                    ),
+                    weight=0.45,
+                    successes=1,
+                    last_seen=now,
+                    tags=["policy", intent, "verification"],
+                    payload={"intent": intent, "verify_criteria": True},
+                )
+            )
+    return lessons

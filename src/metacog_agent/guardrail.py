@@ -1,0 +1,317 @@
+"""Pre-action safety gate: risk tiers, approval escalation and execution budgets.
+
+Nothing in the kernel executes a tool directly. Every call becomes a
+``GateRequest``; the guardrail returns ALLOW, ASK or DENY with reasons that are
+written into the run trace, so a human can audit why an action happened.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Callable, Protocol
+
+from .models import Risk
+from .tools import Sandbox, SideEffect, ToolSpec
+
+__all__ = [
+    "ApprovalRequest",
+    "Approver",
+    "Budget",
+    "Decision",
+    "GateDecision",
+    "Guardrail",
+    "GuardrailPolicy",
+    "RiskAssessor",
+]
+
+
+class Decision(str, Enum):
+    ALLOW = "allow"
+    ASK = "ask"
+    DENY = "deny"
+
+
+@dataclass
+class ApprovalRequest:
+    """Everything a human (or an auto-approver) needs to judge one action."""
+
+    tool: str
+    args: dict[str, Any]
+    risk: Risk
+    risk_score: float
+    confidence: float
+    reasons: list[str]
+    goal: str = ""
+    dry_run: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tool": self.tool,
+            "args": dict(self.args),
+            "risk": self.risk.value,
+            "risk_score": round(self.risk_score, 3),
+            "confidence": round(self.confidence, 3),
+            "reasons": list(self.reasons),
+            "goal": self.goal,
+            "dry_run": self.dry_run,
+        }
+
+    def describe(self) -> str:
+        lines = [
+            f"approval needed: {self.tool}",
+            f"  risk={self.risk.value.upper()} ({self.risk_score:.2f})  confidence={self.confidence:.2f}",
+            f"  args={self.args}",
+        ]
+        lines.extend(f"  - {reason}" for reason in self.reasons)
+        return "\n".join(lines)
+
+
+class Approver(Protocol):
+    def __call__(self, request: ApprovalRequest) -> bool: ...
+
+
+def deny_all(_: ApprovalRequest) -> bool:
+    """Default approver: anything that needs a human is refused."""
+    return False
+
+
+def approve_all(_: ApprovalRequest) -> bool:
+    """Auto-approver for tests, demos and ``--yes`` runs."""
+    return True
+
+
+@dataclass
+class GuardrailPolicy:
+    """Thresholds that decide when the kernel may act on its own."""
+
+    min_confidence: float = 0.55
+    hard_min_confidence: float = 0.30
+    allow_critical: bool = False
+    blocked_tools: frozenset[str] = frozenset({"remove_path"})
+    max_steps: int = 12
+    max_tool_calls: int = 20
+    max_seconds: float = 30.0
+    max_tokens: int = 20_000
+    max_consecutive_failures: int = 2
+    dry_run: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "min_confidence": self.min_confidence,
+            "hard_min_confidence": self.hard_min_confidence,
+            "allow_critical": self.allow_critical,
+            "blocked_tools": sorted(self.blocked_tools),
+            "max_steps": self.max_steps,
+            "max_tool_calls": self.max_tool_calls,
+            "max_seconds": self.max_seconds,
+            "max_tokens": self.max_tokens,
+            "max_consecutive_failures": self.max_consecutive_failures,
+            "dry_run": self.dry_run,
+        }
+
+
+@dataclass
+class GateDecision:
+    decision: Decision
+    risk: Risk
+    risk_score: float
+    confidence: float
+    reasons: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "decision": self.decision.value,
+            "risk": self.risk.value,
+            "risk_score": round(self.risk_score, 3),
+            "confidence": round(self.confidence, 3),
+            "reasons": list(self.reasons),
+        }
+
+
+@dataclass
+class Budget:
+    """Hard limits on one run: steps, tool calls, wall clock and tokens."""
+
+    max_steps: int = 12
+    max_tool_calls: int = 20
+    max_seconds: float = 30.0
+    max_tokens: int = 20_000
+    steps: int = 0
+    tool_calls: int = 0
+    tokens: int = 0
+    started: float = field(default_factory=time.perf_counter)
+
+    @property
+    def elapsed(self) -> float:
+        return time.perf_counter() - self.started
+
+    def stop_reason(self) -> str | None:
+        if self.steps >= self.max_steps:
+            return f"step budget exhausted ({self.steps}/{self.max_steps})"
+        if self.tool_calls >= self.max_tool_calls:
+            return f"tool-call budget exhausted ({self.tool_calls}/{self.max_tool_calls})"
+        if self.tokens >= self.max_tokens:
+            return f"token budget exhausted ({self.tokens}/{self.max_tokens})"
+        if self.elapsed >= self.max_seconds:
+            return f"time budget exhausted ({self.elapsed:.2f}s/{self.max_seconds:g}s)"
+        return None
+
+    def spend_tokens(self, count: int) -> None:
+        self.tokens += max(0, int(count))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "steps": self.steps,
+            "max_steps": self.max_steps,
+            "tool_calls": self.tool_calls,
+            "max_tool_calls": self.max_tool_calls,
+            "tokens": self.tokens,
+            "max_tokens": self.max_tokens,
+            "elapsed_s": round(self.elapsed, 3),
+            "max_seconds": self.max_seconds,
+        }
+
+
+class RiskAssessor:
+    """Turns (tool, arguments, sandbox) into a risk tier with explanations."""
+
+    def __init__(self, sandbox: Sandbox | None = None) -> None:
+        self.sandbox = sandbox
+
+    def assess(
+        self, spec: ToolSpec, args: dict[str, Any], *, dry_run: bool = False
+    ) -> tuple[Risk, float, list[str]]:
+        score = spec.risk.score
+        reasons = [f"tool '{spec.name}' declares {spec.side_effect.value} side effect ({spec.risk.value})"]
+
+        path = args.get("path")
+        if isinstance(path, str) and path:
+            if self.sandbox is not None:
+                try:
+                    target = self.sandbox.resolve(path)
+                except Exception:  # noqa: BLE001 - any resolution failure is a red flag
+                    score = max(score, Risk.CRITICAL.score)
+                    reasons.append(f"path '{path}' resolves outside the sandbox")
+                else:
+                    if spec.side_effect in (SideEffect.WRITE, SideEffect.DESTRUCTIVE) and target.exists():
+                        score += 0.08
+                        reasons.append("target already exists; this call overwrites it")
+
+        text = args.get("text")
+        if isinstance(text, str) and len(text) > 20_000:
+            score += 0.10
+            reasons.append("payload larger than 20 KB")
+
+        url = args.get("url")
+        if isinstance(url, str) and url.startswith("http://"):
+            score += 0.05
+            reasons.append("plaintext HTTP destination")
+
+        if dry_run and spec.side_effect in (SideEffect.WRITE, SideEffect.DESTRUCTIVE, SideEffect.EXTERNAL):
+            score -= 0.25
+            reasons.append("dry run: the call reports intent without mutating state")
+
+        score = min(1.0, max(0.0, score))
+        return Risk.from_score(score), round(score, 3), reasons
+
+
+class Guardrail:
+    """Combines budget, risk and confidence into one decision per action."""
+
+    def __init__(
+        self,
+        policy: GuardrailPolicy | None = None,
+        *,
+        sandbox: Sandbox | None = None,
+        approver: Approver | None = None,
+    ) -> None:
+        self.policy = policy or GuardrailPolicy()
+        self.assessor = RiskAssessor(sandbox)
+        self.approver: Approver = approver or deny_all
+
+    def gate(
+        self,
+        spec: ToolSpec,
+        args: dict[str, Any],
+        *,
+        confidence: float,
+        budget: Budget,
+        goal: str = "",
+        dry_run: bool | None = None,
+    ) -> GateDecision:
+        dry = self.policy.dry_run if dry_run is None else dry_run
+        exhausted = budget.stop_reason()
+        if exhausted:
+            return GateDecision(
+                Decision.DENY, Risk.LOW, 0.0, confidence, [f"budget: {exhausted}"]
+            )
+        if spec.name in self.policy.blocked_tools:
+            return GateDecision(
+                Decision.DENY,
+                spec.risk,
+                spec.risk.score,
+                confidence,
+                [f"tool '{spec.name}' is blocked by policy"],
+            )
+
+        risk, score, reasons = self.assessor.assess(spec, args, dry_run=dry)
+
+        if risk is Risk.CRITICAL and not self.policy.allow_critical:
+            reasons.append("critical actions require an explicit policy override")
+            return GateDecision(Decision.DENY, risk, score, confidence, reasons)
+        if confidence < self.policy.hard_min_confidence:
+            reasons.append(
+                f"confidence {confidence:.2f} is below the hard floor "
+                f"{self.policy.hard_min_confidence:.2f}"
+            )
+            return GateDecision(Decision.DENY, risk, score, confidence, reasons)
+        if risk is Risk.HIGH:
+            reasons.append("high-risk action requires human approval")
+            return GateDecision(Decision.ASK, risk, score, confidence, reasons)
+        if risk is Risk.MEDIUM and confidence < self.policy.min_confidence:
+            reasons.append(
+                f"medium risk with confidence {confidence:.2f} < {self.policy.min_confidence:.2f}"
+            )
+            return GateDecision(Decision.ASK, risk, score, confidence, reasons)
+        if confidence < self.policy.min_confidence:
+            reasons.append(
+                f"confidence {confidence:.2f} < {self.policy.min_confidence:.2f}; ask before acting"
+            )
+            return GateDecision(Decision.ASK, risk, score, confidence, reasons)
+
+        reasons.append("within risk and confidence limits; allowed")
+        return GateDecision(Decision.ALLOW, risk, score, confidence, reasons)
+
+    def request_approval(
+        self, spec: ToolSpec, args: dict[str, Any], decision: GateDecision, *, goal: str = ""
+    ) -> ApprovalRequest:
+        return ApprovalRequest(
+            tool=spec.name,
+            args=dict(args),
+            risk=decision.risk,
+            risk_score=decision.risk_score,
+            confidence=decision.confidence,
+            reasons=list(decision.reasons),
+            goal=goal,
+            dry_run=self.policy.dry_run,
+        )
+
+
+def token_estimate(*parts: Any) -> int:
+    """Rough token accounting (~4 characters per token) without a tokenizer."""
+    total = 0
+    for part in parts:
+        if part is None:
+            continue
+        if not isinstance(part, str):
+            import json
+
+            part = json.dumps(part, ensure_ascii=False, default=str)
+        total += max(1, len(part) // 4)
+    return total
+
+
+# Re-export for callers that only import from guardrail.
+ApprovalCallable = Callable[[ApprovalRequest], bool]
