@@ -144,6 +144,15 @@ class MemoryStore:
         self.weights = weights or RecallWeights()
         self._ensure_schema()
 
+    def causal_graph(self):
+        """Open a caller-owned graph alongside a file-backed memory store.
+
+        Closes independently. For in-memory stores the returned graph has its
+        own lifetime; keep it open while inspecting the captured evidence.
+        """
+        from .causal import TemporalCausalGraph
+        return TemporalCausalGraph(self.path)
+
     # ------------------------------------------------------------------ #
     # storage
     # ------------------------------------------------------------------ #

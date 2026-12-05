@@ -1,0 +1,24 @@
+{
+  "candidate": "0.2.1.dev1",
+  "date_kst": "2026-12-05",
+  "python": "3.13.5",
+  "baseline_local": "304 passed, 1 skipped",
+  "fail_first_regressions": "11 failed before fix (grouped counterexamples)",
+  "final_pytest": "315 passed, 1 skipped",
+  "final_socket_blocked_pytest": "315 passed, 1 skipped",
+  "benchmark": {
+    "tasks": 4,
+    "passes": 8,
+    "blocked": 2,
+    "avg_attempts_first": 1.25,
+    "avg_attempts_last": 1.0
+  },
+  "wheel": "built and import verified via independent Python venv",
+  "sdist": "built via setuptools.build_meta",
+  "live_providers": "UNVERIFIED",
+  "MCP_stdio_on_this_host": "UNVERIFIED",
+  "real_NPU": "UNVERIFIED",
+  "CI_for_new_candidate": "UNVERIFIED until remote run",
+  "twine_strict_for_new_candidate": "UNVERIFIED locally",
+  "GitHub_merge": "UNVERIFIED until readback"
+}

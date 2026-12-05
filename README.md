@@ -9,10 +9,10 @@ gates every action against risk and confidence, verifies the result against crit
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Dependencies](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)
 
-- **Zero runtime dependencies.** Pure standard library: `sqlite3`, `ast`, `json`, `struct`, `threading`.
+- **Zero runtime dependencies for the base install.** Pure standard library: `sqlite3`, `ast`, `json`, `struct`, `threading`.
 - **Offline by default.** The reference planner and critic are deterministic, so the loop is fully
   testable without an LLM, an API key, or a network.
-- **84 tests**, one of which is the claim that matters: *the same task gets cheaper on the second run*.
+- **200+ tests** with optional extras installed, covering both permitted execution and blocked actions.
 
 ```
 cold: plan=recovery-discover attempts=2 confidence=0.58 steps=5
@@ -23,6 +23,7 @@ warm: plan=memory-primed    attempts=1 confidence=0.84 steps=4
 
 ## Table of contents
 
+0. [What shipped in 0.2](#what-shipped-in-02)
 1. [Why this exists](#why-this-exists)
 2. [Architecture](#architecture)
 3. [The loop, stage by stage](#the-loop-stage-by-stage)
@@ -39,6 +40,48 @@ warm: plan=memory-primed    attempts=1 confidence=0.84 steps=4
 14. [License](#license)
 
 ---
+
+## What shipped in 0.2
+
+The original execution loop remains synchronous, deterministic, and offline by default.
+New subsystems are opt-in and can be used independently.
+
+| Component | Entry point | Trust boundary |
+| --- | --- | --- |
+| Model-assisted planning | `LLMPlanner` / `LLMBackend` | LLM proposes bounded, allowlisted read-only DAG variants; the original success criteria, risk and confidence are preserved |
+| Temporal memory | `TemporalCausalGraph` / `MemoryStore.causal_graph()` | Explicit evidence and provenance; historical queries exclude future records |
+| Scenario mapping | `ScenarioMapper.compare()` | Read-only hypothetical paths, bounded deterministically. Scores rank paths; they are not causal probabilities |
+| Parallel execution | `execute_readonly_dag()` | Explicit local read allowlist plus the existing guardrail and reserved run budget; no unattended writes or approvals |
+| MCP | `MCPReadBridge`, `open_stdio_bridge()` | Operator-approved stdio process and exact tool aliases; no automatic discovery or model-selected destination |
+
+```bash
+pip install .
+metacog-agent run 'inspect workspace' --workspace . --read-only --memory :memory:
+python examples/llm_backend.py
+```
+
+A real provider is separate from the offline example. Install and choose it explicitly:
+
+```bash
+pip install '.[compatible]'
+metacog-agent run 'inspect workspace' --read-only --memory :memory: \
+  --backend compatible --base-url http://127.0.0.1:11434/v1 \
+  --model YOUR_INSTALLED_MODEL --allow-inference
+```
+
+For cloud use, install `.[openai]` or `.[anthropic]`, set the corresponding SDK's API
+key in the environment, explicitly choose the provider/model, and pass
+`--allow-inference`. The planner sends a generic objective unless `--share-goal`
+is added. Use `--allow-path relative/name` only for path names you are comfortable
+sending to that provider. Environment keys do not enable network I/O by themselves.
+Timeouts, unavailable SDKs and invalid candidates fall back to the prior planner;
+provider refusals stop the model-assisted run without fallback. Successful schema
+parsing does not grant authority. Neither raw model output nor any provider exception
+body is added to traces; **ordinary kernel traces still contain local goals/actions**.
+
+See [architecture and limits](docs/architecture-v0.2.md) for scope, verification,
+and upgrade guidance. Run `python examples/causal_scenario.py` and
+`python examples/async_read.py` after installing the project to try the new parts offline.
 
 ## Why this exists
 
@@ -488,7 +531,7 @@ your own critic.
 │   ├── benchmark.py   # the cold-to-warm task suite
 │   ├── models.py      # dataclasses shared by every module
 │   └── cli.py         # run / inspect-memory / replay / benchmark / tools
-├── tests/             # 84 tests: unit, integration, recovery, memory evolution, CLI
+├── tests/             # unit, integration, recovery, memory, providers, DAG, MCP, CLI
 ├── examples/          # two_run_evolution.py, custom_tool.py
 └── .github/workflows/ci.yml
 ```
@@ -510,15 +553,46 @@ asserted through its JSON output, plus the benchmark) so the packaging entry poi
 
 ## Roadmap
 
-- [ ] `LLMPlanner` adapter: *k* candidate DAGs from a model, same gate and critic, token accounting wired to the real tokenizer
-- [ ] Process-isolated tool execution with a hard kill on timeout
-- [ ] Lesson transfer across intents (embedding-free generalisation via shared tool signatures)
-- [ ] `simulate` command: dry-run *all* branches and report projected EV before acting
-- [ ] Trace viewer (a single HTML file generated from `trace.jsonl`)
-- [ ] Benchmarks with a real corpus (assets, spreadsheets) instead of the synthetic four
-
----
+- Evaluate providers and model snapshots on a consented, recorded benchmark; no claim of superior reasoning is made from adapter tests.
+- Add bitemporal graph migrations and measured causal evaluation with known synthetic ground truth.
+- Expand parallel support only after real cancellation, resource isolation, and serialization tests for effects.
+- Publish distributions only after a release owner reviews the build, package name and CI status.
 
 ## License
 
 MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Hank Choi.
+
+
+## Unreleased 0.2.1.dev0 security candidate (2026-12-05)
+
+This development candidate carries a second-pass bounded sandbox and safety audit,
+without changing the default offline agent or publishing a release. Read
+[`docs/hardening-audit-2026-12-05-pass2.md`](docs/hardening-audit-2026-12-05-pass2.md)
+before integrating; the security invariants are platform dependent. On POSIX,
+regular-file reads and atomic writes use descriptor-relative no-follow opening.
+The compatibility fallback on Windows is **not robust against concurrent hostile
+path swaps**. `remove_path` and network access must stay disabled for
+untrusted workspaces. A trusted in-process plugin/MCP process is outside the
+filesystem sandbox and must be isolated by its operator.
+
+Read-only NPU *availability* diagnostic (not an accelerator benchmark):
+
+```bash
+metacog-agent npu-readiness --json
+```
+
+A provider named `QNNExecutionProvider` or `CoreMLExecutionProvider` does not
+prove model operator placement or measured NPU execution. The diagnostic reports
+`npu_execution_verified: false` until real hardware and model tests are recorded
+externally. This check does not install device drivers or import a new hard
+dependency.
+
+### Third-pass restricted tool semantics (v0.2.1.dev1 candidate)
+
+- `grep` with `path=file.txt` reads **that file only**; `path=directory/` scans matching readable files beneath that directory.
+- Built-in `remove_path` deletes **one regular file** only. Recursive directory deletion and symlink aliases are deliberately rejected, even when a high-risk operation is approved.
+- Network `fetch_text` requires both `Sandbox(allow_network=True, allowed_http_hosts=("trusted.example",))` and a URL with the explicitly approved HTTPS hostname, no non-443 port, redirect, userinfo or external proxy. DNS and IP routing still need host-level egress isolation; this is not an SSRF-proof firewall.
+- `calc`/`stats_of` enforce finite and bounded results; truncated numerical files are not summarized as if complete.
+- `npu-readiness` reports possible runtime provider names; actual NPU work, speed, power and correctness must be measured independently.
+
+See `docs/hardening-audit-2026-12-05-pass3.md` for counterexamples, SNM/4D analysis, security limitations and rollback.

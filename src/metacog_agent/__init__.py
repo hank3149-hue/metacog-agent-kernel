@@ -7,6 +7,11 @@ Public API
 >>> result = kernel.run("Summarize the numbers in metrics.txt")
 """
 
+from .async_dag import AsyncDAGExecutor, execute_readonly_dag
+from .causal import CausalEdge, TemporalCausalGraph, TemporalEvent
+from .scenario import Intervention, ScenarioHypothesis, ScenarioMapper
+from .backends import AnthropicBackend, CompatibleBackend, LLMBackend, OpenAIBackend
+from .llm_planner import LLMPlanner, LLMPolicy
 from .guardrail import ApprovalRequest, Decision, Guardrail, GuardrailPolicy
 from .kernel import KernelConfig, KernelResult, MetacogKernel
 from .memory import MemoryStore, derive_lessons, tokenize
@@ -14,10 +19,14 @@ from .models import ActionRecord, Critique, Episode, Lesson, Outcome, Risk
 from .planner import DAGPlan, HeuristicCritic, HeuristicPlanner, TaskNode
 from .tools import Sandbox, ToolContext, ToolRegistry, default_registry
 from .trace import RunTrace
+from .hardware import npu_readiness
 
-__version__ = "0.1.0"
+__version__ = "0.2.1.dev1"
 
 __all__ = [
+    "AnthropicBackend", "CompatibleBackend", "LLMBackend", "LLMPlanner", "LLMPolicy", "OpenAIBackend",
+    "AsyncDAGExecutor", "execute_readonly_dag", "CausalEdge", "TemporalCausalGraph", "TemporalEvent",
+    "Intervention", "ScenarioHypothesis", "ScenarioMapper",
     "ActionRecord",
     "ApprovalRequest",
     "Critique",
@@ -43,5 +52,6 @@ __all__ = [
     "__version__",
     "default_registry",
     "derive_lessons",
+    "npu_readiness",
     "tokenize",
 ]

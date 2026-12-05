@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import time
 import uuid
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from .guardrail import Budget, Decision, Guardrail, GuardrailPolicy, token_estimate
+from .llm_planner import LLMPlanner
 from .memory import MemoryStore, derive_lessons
 from .models import ActionRecord, Critique, Episode, Lesson, Outcome, Step
 from .planner import (
@@ -48,6 +50,21 @@ class KernelConfig:
     rollback_on_failure: bool = False
     trace_dir: str | None = None
     agent_id: str = "metacog"
+
+    def __post_init__(self) -> None:
+        for key in ("max_attempts", "memory_k_episodes", "memory_k_lessons"):
+            value = getattr(self, key)
+            if type(value) is not int or value < (1 if key == "max_attempts" else 0):
+                raise ValueError(f"invalid kernel limit: {key}")
+        if (isinstance(self.min_lesson_score, bool) or not isinstance(self.min_lesson_score, (int, float))
+                or not math.isfinite(self.min_lesson_score) or not 0 <= self.min_lesson_score <= 1):
+            raise ValueError("invalid lesson score")
+        if type(self.rollback_on_failure) is not bool:
+            raise ValueError("rollback_on_failure must be boolean")
+        if self.trace_dir is not None and not isinstance(self.trace_dir, str):
+            raise ValueError("trace_dir must be text or None")
+        if not isinstance(self.agent_id, str) or not self.agent_id.strip():
+            raise ValueError("agent_id must be nonempty")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -306,7 +323,6 @@ class MetacogKernel:
                 self._emit("act", "binding_failed", node=node.id, error=str(exc))
                 continue
 
-            self.budget.steps += 1
             spec = self.tools.get(node.tool)
             decision = self.guardrail.gate(
                 spec,
@@ -315,6 +331,9 @@ class MetacogKernel:
                 budget=self.budget,
                 goal=observation.goal,
             )
+            # Reserve this step AFTER the budget gate, as in the async runner.
+            # Charging before the gate incorrectly denies the final permitted step.
+            self.budget.steps += 1
             self._emit(
                 "gate",
                 "gate",
@@ -342,7 +361,9 @@ class MetacogKernel:
 
             if decision.decision is Decision.ASK:
                 request = self.guardrail.request_approval(spec, args, decision, goal=observation.goal)
-                approved = bool(self.guardrail.approver(request))
+                # Only a literal boolean True is valid human authorization.
+                # E.g. "False" and 1 must never be interpreted as approval.
+                approved = self.guardrail.approver(request) is True
                 self._emit(
                     "gate",
                     "approval",
@@ -532,6 +553,8 @@ class MetacogKernel:
         self.trace.data["tags"] = list(tags or [])
         self._emit("observe", "run_started", config=self.config.to_dict())
 
+        if isinstance(self.planner, LLMPlanner):
+            self.planner.start_run(budget=self.budget, trace=self._emit, registry=self.tools)
         observation = self.observe(goal, context)
         plan = self.hypothesize(observation)
         self.trace.data["plan"] = plan.to_dict()
