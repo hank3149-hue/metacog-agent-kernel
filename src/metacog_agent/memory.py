@@ -358,9 +358,15 @@ class MemoryStore:
         return documents, idf
 
     def recall_episodes(
-        self, query: str, k: int = 4, *, min_score: float = 0.0
+        self, query: str, k: int = 4, *, min_score: float = 0.0, require_overlap: bool = False
     ) -> list[tuple[Episode, float]]:
-        """Top-k episodes by blended similarity / recency / outcome score."""
+        """Top-k episodes by blended similarity / recency / outcome score.
+
+        The blend adds recency and reward terms that do not depend on the
+        query, so an episode with *zero* lexical overlap still scores ~0.4.
+        ``require_overlap=True`` drops such episodes: they carry no evidence
+        about this goal and must not calibrate decisions about it.
+        """
         episodes = self.episodes(limit=500)
         if not episodes:
             return []
@@ -370,6 +376,8 @@ class MemoryStore:
         scored: list[tuple[Episode, float]] = []
         for episode, tokens in zip(episodes, documents):
             similarity = cosine_similarity(query_vector, _weighted_vector(tokens, idf))
+            if require_overlap and similarity <= 0.0:
+                continue
             score = self.weights.score(similarity, episode.created_at, episode.reward)
             if score >= min_score:
                 scored.append((episode, round(score, 4)))

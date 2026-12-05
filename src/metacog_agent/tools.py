@@ -39,7 +39,6 @@ __all__ = [
     "ToolRegistry",
     "ToolSpec",
     "ToolTimeout",
-    "SideEffect",
     "default_registry",
 ]
 
@@ -61,7 +60,17 @@ class SandboxError(ToolError):
 
 
 class ToolTimeout(ToolError):
-    """The tool exceeded its wall-clock budget."""
+    """The tool exceeded its wall-clock budget.
+
+    A timeout is *not* a cancellation: Python cannot stop a running thread.
+    ``still_running`` records whether the call had finished when the deadline
+    passed, so callers can treat the side effects of an effectful tool as
+    unknown instead of assuming they were prevented.
+    """
+
+    def __init__(self, message: str, *, still_running: bool = False) -> None:
+        super().__init__(message)
+        self.still_running = still_running
 
 
 class Sandbox:
@@ -477,8 +486,10 @@ class ToolRegistry:
         try:
             return future.result(timeout=limit)
         except FutureTimeout as exc:
-            future.cancel()
-            raise ToolTimeout(f"Tool '{name}' exceeded {limit:g}s") from exc
+            cancelled = future.cancel()  # only succeeds if the call never started
+            running = not cancelled and not future.done()
+            note = "; the call may still be running and its effects are unknown" if running else ""
+            raise ToolTimeout(f"Tool '{name}' exceeded {limit:g}s{note}", still_running=running) from exc
         finally:
             pool.shutdown(wait=False)
 
@@ -562,14 +573,108 @@ def _list_files(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     return {"pattern": pattern, "matches": matches, "count": len(matches)}
 
 
+try:  # CPython's regex parser; private, so absence must fail safe (isolate).
+    import re._parser as _sre_parse  # type: ignore[import-not-found]  # 3.11+
+except ImportError:  # pragma: no cover - exercised on 3.10
+    try:
+        import warnings as _warnings
+        with _warnings.catch_warnings():
+            _warnings.simplefilter("ignore", DeprecationWarning)
+            import sre_parse as _sre_parse  # type: ignore[no-redef]
+    except ImportError:  # pragma: no cover
+        _sre_parse = None  # type: ignore[assignment]
+
+# Opcodes that never create a backtracking choice point. A pattern built only
+# from these is matched in O(len(line) * len(pattern)); anything else
+# (repeats, alternation, backreferences, lookaround, conditionals) can be
+# super-linear and is evaluated in a killable interpreter instead.
+_LINEAR_OPCODES = frozenset({"LITERAL", "NOT_LITERAL", "IN", "ANY", "AT", "SUBPATTERN"})
+_GREP_REGEX_DEADLINE_S = 4.0
+_GREP_MAX_SCAN_BYTES = 16_000_000
+_GREP_WORKER = r"""
+import json, re, sys
+job = json.loads(sys.stdin.buffer.read().decode("ascii"))
+regex = re.compile(job["pattern"], job["flags"])
+out = []
+for path, text in job["docs"]:
+    for number, line in enumerate(text.splitlines(), start=1):
+        if regex.search(line):
+            out.append([path, number, line.strip()[:200]])
+            if len(out) >= job["limit"]:
+                sys.stdout.buffer.write(json.dumps(out).encode("ascii")); sys.exit(0)
+sys.stdout.buffer.write(json.dumps(out).encode("ascii"))
+"""
+
+
+def _regex_is_linear(pattern: str, flags: int) -> bool:
+    """True only when the parsed pattern provably has no backtracking choice point."""
+    if _sre_parse is None:
+        return False
+    try:
+        parsed = _sre_parse.parse(pattern, flags)
+    except Exception:  # noqa: BLE001 - unknown parser state means "not proven linear"
+        return False
+    stack = [parsed]
+    while stack:
+        for op, value in stack.pop():
+            if str(op) not in _LINEAR_OPCODES:
+                return False
+            if str(op) == "SUBPATTERN":
+                # (group, add_flags, del_flags, subpattern) on 3.6+.
+                stack.append(value[-1])
+    return True
+
+
+def _grep_isolated(pattern: str, flags: int, docs: list[tuple[str, str]], limit: int) -> list[list[Any]]:
+    """Run a potentially super-linear regex in a separate, killable interpreter.
+
+    A thread-based timeout cannot stop a CPU-bound ``re.search``: the thread
+    keeps the GIL busy and blocks interpreter exit. ``-I -S`` ignores user site
+    packages, PYTHON* variables and the caller's ``__main__``; the worker only
+    imports ``json``, ``re`` and ``sys`` and receives data on stdin.
+    """
+    import json
+    import subprocess
+    import sys
+
+    if not sys.executable:
+        raise ToolError("isolated regex evaluation is unavailable on this interpreter")
+    # ensure_ascii=True keeps the wire format independent of platform locales.
+    payload = json.dumps({"pattern": pattern, "flags": flags, "docs": docs, "limit": limit}).encode("ascii")
+    env = {key: os.environ[key] for key in ("SYSTEMROOT",) if key in os.environ}
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", _GREP_WORKER], input=payload, capture_output=True,
+            timeout=_GREP_REGEX_DEADLINE_S, env=env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # subprocess.run kills and reaps the child before re-raising.
+        raise ToolError(
+            f"regex search exceeded its {_GREP_REGEX_DEADLINE_S:g}s CPU deadline; worker terminated") from exc
+    except OSError as exc:
+        raise ToolError("isolated regex worker could not start") from exc
+    if completed.returncode != 0:
+        raise ToolError("isolated regex worker failed")
+    try:
+        rows = json.loads(completed.stdout.decode("ascii"))
+    except ValueError as exc:
+        raise ToolError("isolated regex worker returned an invalid result") from exc
+    if (not isinstance(rows, list) or len(rows) > limit or not all(
+            isinstance(row, list) and len(row) == 3 and isinstance(row[0], str)
+            and type(row[1]) is int and isinstance(row[2], str) for row in rows)):
+        raise ToolError("isolated regex worker returned an invalid result")
+    return rows
+
+
 def _grep(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     pattern = str(args.get("pattern", ""))
     if not pattern:
         raise ToolError("grep requires a 'pattern' argument")
     if len(pattern) > 256:
         raise ToolError("grep pattern exceeds 256 characters")
+    flags = re.IGNORECASE if args.get("ignore_case", True) else 0
     try:
-        regex = re.compile(pattern, re.IGNORECASE if args.get("ignore_case", True) else 0)
+        regex = re.compile(pattern, flags)
     except re.error as exc:
         raise ToolError(f"Invalid regular expression: {exc}") from exc
     path = str(args.get("path", "."))
@@ -577,31 +682,39 @@ def _grep(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     if type(limit) is not int or not 1 <= limit <= 500:
         raise ToolError("grep match limit must be in [1, 500]")
     target = ctx.resolve(path, must_exist=True)
-    roots = [target]
+    linear = _regex_is_linear(pattern, flags)
     matches: list[dict[str, Any]] = []
+    docs: list[tuple[str, str]] = []
     examined = 0
-    for root in roots:
-        candidates = root.rglob("*") if root.is_dir() else (root,)
-        for candidate in candidates:
-            # Skip dotfiles/directories, non-files, outside-root symlinks and
-            # anything that races the secure open. Never use raw read_text here.
-            if any(part.startswith(".") for part in candidate.relative_to(ctx.sandbox.root).parts):
-                continue
-            try:
-                result = ctx.sandbox.read_text_secure(candidate, max_chars=1_000_000)
-            except (ToolError, OSError, RuntimeError):
-                continue
-            if result["truncated"]:
-                raise ToolError("grep requires a complete bounded file read")
-            examined += 1
-            if examined > 512:
-                raise ToolError("grep scan budget exhausted")
-            for number, line in enumerate(result["text"].splitlines(), start=1):
-                if regex.search(line):
-                    matches.append({"file": result["path"], "line": number,
-                                    "text": line.strip()[:200]})
-                    if len(matches) >= limit:
-                        return {"pattern": pattern, "matches": matches, "count": len(matches)}
+    scanned = 0
+    candidates = target.rglob("*") if target.is_dir() else (target,)
+    for candidate in candidates:
+        # Skip dotfiles/directories, non-files, outside-root symlinks and
+        # anything that races the secure open. Never use raw read_text here.
+        if any(part.startswith(".") for part in candidate.relative_to(ctx.sandbox.root).parts):
+            continue
+        try:
+            result = ctx.sandbox.read_text_secure(candidate, max_chars=1_000_000)
+        except (ToolError, OSError, RuntimeError):
+            continue
+        if result["truncated"]:
+            raise ToolError("grep requires a complete bounded file read")
+        examined += 1
+        scanned += len(result["text"])
+        if examined > 512 or scanned > _GREP_MAX_SCAN_BYTES:
+            raise ToolError("grep scan budget exhausted")
+        if not linear:
+            docs.append((result["path"], result["text"]))
+            continue
+        for number, line in enumerate(result["text"].splitlines(), start=1):
+            if regex.search(line):
+                matches.append({"file": result["path"], "line": number,
+                                "text": line.strip()[:200]})
+                if len(matches) >= limit:
+                    return {"pattern": pattern, "matches": matches, "count": len(matches)}
+    if not linear and docs:
+        for file, line, text in _grep_isolated(pattern, flags, docs, limit):
+            matches.append({"file": file, "line": line, "text": text})
     return {"pattern": pattern, "matches": matches, "count": len(matches)}
 
 
@@ -678,16 +791,94 @@ _ALLOWED_NODES = (
 )
 
 
+_CALC_MAX_INT_BITS = 2048
+_CALC_MAX_ARRAY = 128
+_CALC_MAX_ROUND_DIGITS = 64
+
+
+def _is_number(value: Any) -> bool:
+    # bool is an int subclass; True/False stay usable as 1/0, but never complex,
+    # lists or None. Arrays are only valid as function arguments or the result.
+    return type(value) in (int, float, bool)
+
+
+def _require_numbers(*values: Any) -> None:
+    if not all(_is_number(value) for value in values):
+        raise ToolError("arithmetic operands must be real numbers")
+
+
 def _safe_calc(node: ast.AST) -> Any:
-    """Enforce a result-size invariant at every intermediate evaluation step."""
+    """Enforce a result-size invariant at every intermediate evaluation step.
+
+    Post-hoc checks alone are insufficient: ``[0]*10**9`` or ``round(7, -10**9)``
+    allocate before the result can be inspected. Costs are therefore rejected
+    *before* evaluation in :func:`_safe_calc_inner`; this is the second line.
+    """
     result = _safe_calc_inner(node)
-    if type(result) is int and result.bit_length() > 2048:
+    if type(result) is int and result.bit_length() > _CALC_MAX_INT_BITS:
         raise ToolError("calculation integer exceeds 2048-bit budget")
     if type(result) is float and not math.isfinite(result):
         raise ToolError("calculation produced a nonfinite number")
-    if type(result) is list and len(result) > 128:
+    if type(result) is list and len(result) > _CALC_MAX_ARRAY:
         raise ToolError("calculation array exceeds budget")
+    if not (_is_number(result) or type(result) is list):
+        raise ToolError("calculation produced a non-real value")
     return result
+
+
+def _checked_binop(op: ast.operator, left: Any, right: Any) -> Any:
+    _require_numbers(left, right)
+    limit = _CALC_MAX_INT_BITS + 1
+    if isinstance(op, ast.Pow):
+        if abs(right) > 64:
+            raise ToolError("Exponent too large for the sandbox evaluator")
+        if type(right) is float and not right.is_integer() and left < 0:
+            raise ToolError("negative base with fractional exponent is not real")
+        if (type(left) in (int, bool) and type(right) in (int, bool) and right > 0
+                and int(left).bit_length() * int(right) > limit):
+            raise ToolError("calculation integer exceeds 2048-bit budget")
+        return left ** right
+    if isinstance(op, ast.Mult):
+        if (type(left) in (int, bool) and type(right) in (int, bool)
+                and int(left).bit_length() + int(right).bit_length() > limit):
+            raise ToolError("calculation integer exceeds 2048-bit budget")
+        return left * right
+    operations = {
+        ast.Add: lambda a, b: a + b,
+        ast.Sub: lambda a, b: a - b,
+        ast.Div: lambda a, b: a / b,
+        ast.FloorDiv: lambda a, b: a // b,
+        ast.Mod: lambda a, b: a % b,
+    }
+    for op_type, operation in operations.items():
+        if isinstance(op, op_type):
+            return operation(left, right)
+    raise ToolError("Operator not allowed")
+
+
+def _checked_call(name: str, args: list[Any]) -> Any:
+    if name in ("sum", "min", "max"):
+        values = args[0] if len(args) == 1 and type(args[0]) is list else args
+        if not values or len(values) > _CALC_MAX_ARRAY:
+            raise ToolError(f"{name} needs 1..{_CALC_MAX_ARRAY} numeric values")
+        _require_numbers(*values)
+        return _SAFE_FUNCS[name](values)
+    if name == "round":
+        if not 1 <= len(args) <= 2:
+            raise ToolError("round takes a number and optional digits")
+        _require_numbers(*args)
+        if len(args) == 2:
+            digits = args[1]
+            # int.__round__ with negative digits computes 10**-digits first:
+            # an unbounded integer allocation before any result check.
+            if type(digits) not in (int, bool) or abs(digits) > _CALC_MAX_ROUND_DIGITS:
+                raise ToolError(f"round digits must be an integer in [-64, 64]")
+            return round(args[0], int(digits))
+        return round(args[0])
+    if not args:
+        raise ToolError(f"{name} needs numeric arguments")
+    _require_numbers(*args)
+    return _SAFE_FUNCS[name](*args)
 
 
 def _safe_calc_inner(node: ast.AST) -> Any:
@@ -702,26 +893,13 @@ def _safe_calc_inner(node: ast.AST) -> Any:
         raise ToolError("Only numeric literals are allowed")
     if isinstance(node, ast.UnaryOp):
         value = _safe_calc(node.operand)
+        _require_numbers(value)
         return -value if isinstance(node.op, ast.USub) else +value
     if isinstance(node, ast.BinOp):
-        left, right = _safe_calc(node.left), _safe_calc(node.right)
-        if isinstance(node.op, ast.Pow):
-            if abs(right) > 64:
-                raise ToolError("Exponent too large for the sandbox evaluator")
-            return left ** right
-        operations = {
-            ast.Add: lambda a, b: a + b,
-            ast.Sub: lambda a, b: a - b,
-            ast.Mult: lambda a, b: a * b,
-            ast.Div: lambda a, b: a / b,
-            ast.FloorDiv: lambda a, b: a // b,
-            ast.Mod: lambda a, b: a % b,
-        }
-        for op_type, operation in operations.items():
-            if isinstance(node.op, op_type):
-                return operation(left, right)
-        raise ToolError("Operator not allowed")
+        return _checked_binop(node.op, _safe_calc(node.left), _safe_calc(node.right))
     if isinstance(node, (ast.Tuple, ast.List)):
+        if len(node.elts) > _CALC_MAX_ARRAY:
+            raise ToolError("calculation array exceeds budget")
         return [_safe_calc(element) for element in node.elts]
     if isinstance(node, ast.Name):
         if node.id in {"True", "False", "None"}:
@@ -732,7 +910,7 @@ def _safe_calc_inner(node: ast.AST) -> Any:
             raise ToolError("Only whitelisted math functions can be called")
         if node.keywords:
             raise ToolError("Keyword arguments are not allowed")
-        return _SAFE_FUNCS[node.func.id](*[_safe_calc(arg) for arg in node.args])
+        return _checked_call(node.func.id, [_safe_calc(arg) for arg in node.args])
     raise ToolError("Expression could not be evaluated")
 
 
@@ -750,7 +928,9 @@ def _calc(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
         raise ToolError("expression tree exceeds complexity budget")
     try:
         value = _safe_calc(tree)
-    except (ArithmeticError, ValueError, RecursionError) as exc:
+    except (ArithmeticError, ValueError, TypeError, RecursionError) as exc:
+        # TypeError (e.g. min()) previously escaped as a raw exception and
+        # aborted the kernel run outside its failure accounting.
         raise ToolError("numeric expression failed within sandbox limits") from exc
     return {"expression": expression, "value": value}
 
@@ -805,22 +985,80 @@ def _fetch_text(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
             or type(max_bytes) is not int or not 1 <= max_bytes <= 1_000_000
             or type(max_chars) is not int or not 1 <= max_chars <= 100_000):
         raise ToolError("invalid HTTPS request resource limits")
-    import urllib.request
-    import urllib.error
+    import http.client
+    import socket
+    import ssl
+    import time
 
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            raise SandboxError("HTTPS redirect is not authorized")
-
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    request = urllib.request.Request(url, headers={"User-Agent": "metacog-agent-kernel"})
+    host = parsed.hostname
+    deadline = time.monotonic() + timeout
+    # Resolve once, vet every answer, then dial only the vetted address. The
+    # hostname allowlist alone does not bound the destination: DNS (or a
+    # rebinding attacker) decides which IP a trusted name reaches.
     try:
-        with opener.open(request, timeout=timeout) as response:
-            raw = response.read(max_bytes + 1)
-    except urllib.error.HTTPError as exc:
-        raise ToolError("HTTPS response failed") from exc
-    except urllib.error.URLError as exc:
+        answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError) as exc:
+        raise ToolError("HTTPS name resolution failed") from exc
+    vetted: list[tuple[int, tuple[Any, ...]]] = []
+    for family, _type, _proto, _name, sockaddr in answers:
+        try:
+            address = ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0])
+        except ValueError as exc:
+            raise SandboxError("allowlisted host resolved to an unparseable address") from exc
+        if address.version == 6 and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        if not address.is_global or address.is_multicast:
+            # Fail closed on *any* non-public answer: a mixed answer set is a
+            # classic rebinding shape and must not be raced.
+            raise SandboxError("allowlisted host resolved to a non-public address")
+        vetted.append((family, sockaddr))
+    if not vetted:
+        raise ToolError("HTTPS name resolution returned no address")
+
+    class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+        def connect(self) -> None:  # pragma: no cover - requires live sockets
+            last: OSError | None = None
+            for family, sockaddr in vetted:
+                sock = socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+                try:
+                    sock.settimeout(max(0.001, deadline - time.monotonic()))
+                    sock.connect(sockaddr)
+                except OSError as exc:
+                    sock.close()
+                    last = exc
+                    continue
+                # Certificate and SNI still bind to the allowlisted hostname.
+                self.sock = self._context.wrap_socket(sock, server_hostname=host)
+                return
+            raise last or OSError("no vetted address reachable")
+
+    target = parsed.path or "/"
+    if parsed.query:
+        target += "?" + parsed.query
+    connection = _PinnedHTTPSConnection(host, 443, timeout=timeout, context=ssl.create_default_context())
+    chunks: list[bytes] = []
+    received = 0
+    try:
+        connection.request("GET", target, headers={"User-Agent": "metacog-agent-kernel",
+                                                   "Accept-Encoding": "identity"})
+        response = connection.getresponse()
+        if 300 <= response.status < 400:
+            raise SandboxError("HTTPS redirect is not authorized")
+        if response.status >= 400:
+            raise ToolError("HTTPS response failed")
+        while received <= max_bytes:
+            if time.monotonic() > deadline:
+                raise ToolError("HTTPS response exceeded its total time budget")
+            chunk = response.read(min(65_536, max_bytes + 1 - received))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            received += len(chunk)
+    except (OSError, http.client.HTTPException) as exc:
         raise ToolError("HTTPS transport failed") from exc
+    finally:
+        connection.close()
+    raw = b"".join(chunks)
     if len(raw) > max_bytes:
         raise ToolError("HTTPS response exceeded byte budget")
     text = raw.decode("utf-8", errors="replace")
@@ -906,7 +1144,7 @@ def default_registry() -> ToolRegistry:
         ToolSpec(
             name="remove_path",
             fn=_remove_path,
-            description="Delete a file or directory. Irreversible; blocked by default.",
+            description="Delete exactly one regular file (no directories or symlinks). Irreversible; blocked by default.",
             side_effect=SideEffect.DESTRUCTIVE,
             risk=Risk.CRITICAL,
             tags=("filesystem", "destructive"),

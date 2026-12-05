@@ -596,3 +596,27 @@ dependency.
 - `npu-readiness` reports possible runtime provider names; actual NPU work, speed, power and correctness must be measured independently.
 
 See `docs/hardening-audit-2026-12-05-pass3.md` for counterexamples, SNM/4D analysis, security limitations and rollback.
+
+### Fourth-pass authority and resource bounds (v0.2.2.dev0 candidate)
+
+* **Memory never widens authority.** Plans keep the planner's `prior_confidence`; the guardrail acts on
+  `authority_confidence() = min(prior, calibrated)`. Memory can still rank alternatives and make the kernel more
+  cautious. Episodes with no lexical overlap with the goal are not used for calibration
+  (`MemoryStore.recall_episodes(..., require_overlap=True)`).
+* **A timeout is not a cancellation.** `ToolTimeout.still_running` reports whether the call may still be running.
+  If an effectful tool (write, destructive, external) times out or crashes, its `ActionRecord` is marked
+  `side_effects_unknown`, the run halts, and nothing is retried automatically.
+* **Tool bugs stay inside the accounting.** Non-`ToolError` exceptions become failure records (exception type only),
+  so rollback, consolidation and trace output still happen.
+* **Rollback evidence is per action.** `rolled_back` / `rollback_error` are set on the exact record whose rollback ran
+  or was refused.
+* **Bounded tools.** `calc` rejects array arithmetic, oversized integer products and powers, and unbounded `round`
+  digits *before* evaluating them, and never returns non-real values. `grep` runs patterns that could backtrack in
+  an isolated interpreter (`python -I -S`) that is killed after 4 s. `fetch_text` refuses allowlisted hostnames that
+  resolve to any non-public address and connects only to the vetted IP.
+* **Repository hygiene gate.** `scripts/check_repository_hygiene.py --history` rejects skill definition files,
+  packaged skills, assistant/plugin configuration directories and skill-style front matter, in the working tree and
+  in every path in git history. It runs in CI.
+
+See `docs/hardening-audit-2026-12-06-pass4.md` for reproductions, the interrogated premise, residual risks and
+rollback.
