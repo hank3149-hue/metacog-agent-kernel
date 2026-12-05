@@ -340,6 +340,17 @@ class Sandbox:
                         return matches
         return matches
 
+    def readonly_view(self, *, keep_network: bool = False) -> "Sandbox":
+        """Reduce framework API capabilities for read/compute tools.
+
+        This is an API-level attenuation, NOT a hostile Python-code sandbox:
+        arbitrary functions executing in-process can still call OS APIs.
+        Untrusted tool implementations require process/container isolation.
+        """
+        return Sandbox(self.root, allow_write=False, allow_network=self.allow_network and keep_network,
+                       max_read_bytes=self.max_read_bytes,
+                       allowed_http_hosts=self.allowed_http_hosts if keep_network else ())
+
     def guard_write(self) -> None:
         if not self.allow_write:
             raise SandboxError("The sandbox is read-only (allow_write=False)")
@@ -387,6 +398,13 @@ class ToolSpec:
         object.__setattr__(self, "tags", tuple(self.tags))
 
     def run(self, ctx: ToolContext, args: dict[str, Any]) -> Any:
+        # A READ/NONE declaration must not receive write/network capabilities
+        # merely because other tools in the same workspace can write.
+        # This limits tools using the provided framework API; arbitrary Python
+        # plugins need separate OS isolation and cannot be sandboxed here.
+        if self.side_effect in (SideEffect.READ, SideEffect.NONE):
+            ctx = ToolContext(sandbox=ctx.sandbox.readonly_view(),
+                              dry_run=ctx.dry_run, extra=dict(ctx.extra))
         return self.fn(ctx, dict(args))
 
     def to_dict(self) -> dict[str, Any]:

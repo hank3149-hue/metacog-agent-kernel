@@ -209,7 +209,7 @@ class MemoryStore:
         payload = json.dumps(episode.to_dict(), ensure_ascii=False)
         self._conn.execute(
             """
-            INSERT OR REPLACE INTO episodes
+            INSERT INTO episodes
                 (id, goal, intent, outcome, reward, confidence, created_at, tokens, payload)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,

@@ -7,6 +7,8 @@ written into the run trace, so a human can audit why an action happened.
 
 from __future__ import annotations
 
+from copy import deepcopy
+
 import time
 import math
 from dataclasses import dataclass, field
@@ -50,7 +52,7 @@ class ApprovalRequest:
     def to_dict(self) -> dict[str, Any]:
         return {
             "tool": self.tool,
-            "args": dict(self.args),
+            "args": deepcopy(self.args),
             "risk": self.risk.value,
             "risk_score": round(self.risk_score, 3),
             "confidence": round(self.confidence, 3),
@@ -329,6 +331,11 @@ class Guardrail:
                 f"{self.policy.hard_min_confidence:.2f}"
             )
             return GateDecision(Decision.DENY, risk, score, confidence, reasons)
+        # An operator's allow_critical policy makes the risk *eligible* for
+        # interactive review; it must never silently approve the action.
+        if risk is Risk.CRITICAL:
+            reasons.append("critical action requires explicit per-call approval")
+            return GateDecision(Decision.ASK, risk, score, confidence, reasons)
         if risk is Risk.HIGH:
             reasons.append("high-risk action requires human approval")
             return GateDecision(Decision.ASK, risk, score, confidence, reasons)
@@ -351,7 +358,7 @@ class Guardrail:
     ) -> ApprovalRequest:
         return ApprovalRequest(
             tool=spec.name,
-            args=dict(args),
+            args=deepcopy(args),
             risk=decision.risk,
             risk_score=decision.risk_score,
             confidence=decision.confidence,
