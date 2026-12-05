@@ -56,6 +56,10 @@ class AsyncDAGExecutor:
     within one contiguous group. A non-parallel node is a global barrier.
     The caller is responsible for selecting genuinely independent read tools
     and for keeping the prepare hook side-effect-free apart from reservations.
+
+    `cancel_prepared_on_denial=True` is an opt-in strict batch mode: when
+    preparation denies a sibling, earlier prepared calls in that batch will
+    not launch. Default False preserves v0.2.0's independent-read behavior.
     """
 
     def __init__(self, *, max_concurrency: int = 4, max_nodes: int = 128) -> None:
@@ -65,6 +69,7 @@ class AsyncDAGExecutor:
 
     async def execute(
         self, plan: DAGPlan, *, prepare: PrepareNode, parallel_tools: Collection[str] = (),
+        cancel_prepared_on_denial: bool = False,
     ) -> AsyncDAGResult:
         if not plan.nodes or len(plan.nodes) > self.max_nodes:
             raise PlanError("empty DAG or node limit exceeded")
@@ -141,6 +146,14 @@ class AsyncDAGExecutor:
                     stopped = True
                 except Exception as exc:
                     results[node.id] = NodeResult(node.id, "failed", error=type(exc).__name__)
+
+            # Opt-in strict preparation: a denial cancels prepared but not-yet-
+            # launched siblings. Existing default executes independent reads.
+            # Existing reservations remain charged conservatively.
+            if stopped and launched and cancel_prepared_on_denial:
+                for node, _ in launched:
+                    results[node.id] = NodeResult(node.id, "skipped", error="batch denied before launch")
+                launched.clear()
 
             # Gathering preserves deterministic results without letting a
             # fast sibling release its dependents before the batch completes.

@@ -19,8 +19,9 @@ from .models import ActionRecord, Critique, Episode, Lesson, Outcome, Risk
 from .planner import DAGPlan, HeuristicCritic, HeuristicPlanner, TaskNode
 from .tools import Sandbox, ToolContext, ToolRegistry, default_registry
 from .trace import RunTrace
+from .hardware import npu_readiness
 
-__version__ = "0.2.0"
+__version__ = "0.2.1.dev1"
 
 __all__ = [
     "AnthropicBackend", "CompatibleBackend", "LLMBackend", "LLMPlanner", "LLMPolicy", "OpenAIBackend",
@@ -51,5 +52,6 @@ __all__ = [
     "__version__",
     "default_registry",
     "derive_lessons",
+    "npu_readiness",
     "tokenize",
 ]

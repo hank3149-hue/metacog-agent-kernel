@@ -16,6 +16,7 @@ from .guardrail import Guardrail, GuardrailPolicy, ApprovalRequest, approve_all,
 from .kernel import KernelConfig, KernelResult, MetacogKernel
 from .memory import MemoryStore
 from .tools import Sandbox, default_registry
+from .hardware import npu_readiness
 
 __all__ = ["build_parser", "main"]
 
@@ -88,6 +89,10 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--trace-dir", default=None)
     bench.add_argument("--report", metavar="PATH", help="write the Markdown report to PATH")
     bench.add_argument("--json", action="store_true")
+
+    # hardware ----------------------------------------------------------
+    probe = sub.add_parser("npu-readiness", help="offline provider availability; not a hardware benchmark")
+    probe.add_argument("--json", action="store_true")
 
     # tools -------------------------------------------------------------
     sub.add_parser("tools", help="list the registered tools and their risk")
@@ -284,6 +289,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_replay(args)
         if args.command == "benchmark":
             return _cmd_benchmark(args)
+        if args.command == "npu-readiness":
+            result = npu_readiness()
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print("NPU runtime readiness (availability only; actual hardware NOT verified)")
+                print("Provider names: " + (", ".join(result["available_providers"]) or "none"))
+                print("Hardware execution verified: false")
+            return 0
         if args.command == "tools":
             return _cmd_tools()
     except KeyboardInterrupt:

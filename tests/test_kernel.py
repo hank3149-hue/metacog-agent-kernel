@@ -122,9 +122,12 @@ def test_unknown_tool_is_recorded_as_failure(make_kernel):
 
 def test_budget_stop_ends_the_run(make_kernel, sales_workspace):
     kernel = make_kernel(policy=GuardrailPolicy(max_steps=1), config=KernelConfig(max_attempts=1))
-    result = kernel.run("Summarize the sales numbers in data/sales.csv")
+    # The first step must be executable; a missing file would test a tool
+    # failure instead of the exact one-step budget boundary.
+    result = kernel.run("Summarize the sales numbers in data/sales_2024.txt")
 
     assert result.outcome is Outcome.PARTIAL
+    assert len(result.actions) == 1 and result.actions[0].ok
     assert "budget" in (result.stopped_reason or "")
 
 

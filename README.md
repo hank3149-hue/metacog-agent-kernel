@@ -561,3 +561,38 @@ asserted through its JSON output, plus the benchmark) so the packaging entry poi
 ## License
 
 MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Hank Choi.
+
+
+## Unreleased 0.2.1.dev0 security candidate (2026-12-05)
+
+This development candidate carries a second-pass bounded sandbox and safety audit,
+without changing the default offline agent or publishing a release. Read
+[`docs/hardening-audit-2026-12-05-pass2.md`](docs/hardening-audit-2026-12-05-pass2.md)
+before integrating; the security invariants are platform dependent. On POSIX,
+regular-file reads and atomic writes use descriptor-relative no-follow opening.
+The compatibility fallback on Windows is **not robust against concurrent hostile
+path swaps**. `remove_path` and network access must stay disabled for
+untrusted workspaces. A trusted in-process plugin/MCP process is outside the
+filesystem sandbox and must be isolated by its operator.
+
+Read-only NPU *availability* diagnostic (not an accelerator benchmark):
+
+```bash
+metacog-agent npu-readiness --json
+```
+
+A provider named `QNNExecutionProvider` or `CoreMLExecutionProvider` does not
+prove model operator placement or measured NPU execution. The diagnostic reports
+`npu_execution_verified: false` until real hardware and model tests are recorded
+externally. This check does not install device drivers or import a new hard
+dependency.
+
+### Third-pass restricted tool semantics (v0.2.1.dev1 candidate)
+
+- `grep` with `path=file.txt` reads **that file only**; `path=directory/` scans matching readable files beneath that directory.
+- Built-in `remove_path` deletes **one regular file** only. Recursive directory deletion and symlink aliases are deliberately rejected, even when a high-risk operation is approved.
+- Network `fetch_text` requires both `Sandbox(allow_network=True, allowed_http_hosts=("trusted.example",))` and a URL with the explicitly approved HTTPS hostname, no non-443 port, redirect, userinfo or external proxy. DNS and IP routing still need host-level egress isolation; this is not an SSRF-proof firewall.
+- `calc`/`stats_of` enforce finite and bounded results; truncated numerical files are not summarized as if complete.
+- `npu-readiness` reports possible runtime provider names; actual NPU work, speed, power and correctness must be measured independently.
+
+See `docs/hardening-audit-2026-12-05-pass3.md` for counterexamples, SNM/4D analysis, security limitations and rollback.

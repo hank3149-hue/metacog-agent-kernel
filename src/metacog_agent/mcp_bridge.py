@@ -149,13 +149,20 @@ class MCPReadBridge:
             raise MCPBridgeError("MCP read timed out") from exc
         except Exception as exc:
             raise MCPBridgeError("MCP transport failed") from exc
-        if getattr(result, "isError", None) is not False:
+        # The protocol uses camelCase on the wire; SDK releases may expose
+        # camelCase (v1) or snake_case (newer bindings). Never infer success
+        # from a missing flag, and fail closed on conflicting aliases.
+        errors = [getattr(result, key) for key in ("isError", "is_error") if hasattr(result, key)]
+        if not errors or any(flag is not False for flag in errors):
             raise MCPBridgeError("MCP server returned an error or invalid envelope")
-        # Ignore all unstructured content. Text instructions from a server
-        # cannot trigger any follow-up tool activity or become new policy.
-        content = getattr(result, "structuredContent", None)
-        if content is None:
-            raise MCPBridgeError("MCP server provided no structuredContent")
+        # Ignore unstructured content. A server's text is not tool authority.
+        contents = [getattr(result, key) for key in ("structuredContent", "structured_content")
+                    if hasattr(result, key) and getattr(result, key) is not None]
+        if not contents:
+            raise MCPBridgeError("MCP server provided no structured content")
+        if len(contents) > 1 and contents[0] != contents[1]:
+            raise MCPBridgeError("conflicting MCP structured content aliases")
+        content = contents[0]
         value = _check_json(content, rule.max_result_bytes)
         if not result_validator.is_valid(value):
             raise MCPBridgeError("MCP output fails the local schema")
@@ -198,8 +205,8 @@ async def open_stdio_bridge(
     Do not pass model-controlled paths, arguments or environment variables.
     There is no automatic discovery, server installation, or HTTP connector.
     """
-    if not allow_start:
-        raise MCPBridgeError("stdio server startup requires explicit operator opt-in")
+    if allow_start is not True:
+        raise MCPBridgeError("stdio server startup opt-in requires literal boolean True")
     if not Path(command).is_absolute() or (cwd is not None and not Path(cwd).is_absolute()):
         raise ValueError("stdio command/cwd must use trusted absolute paths")
     try:

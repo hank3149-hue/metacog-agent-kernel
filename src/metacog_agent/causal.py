@@ -63,7 +63,10 @@ class TemporalCausalGraph:
     for imported fixtures. Edge evidence labels are declarations by the writer.
     """
 
-    def __init__(self, path: str | Path = ":memory:") -> None:
+    def __init__(self, path: str | Path = ":memory:", *, require_recorded_at: bool = False) -> None:
+        if type(require_recorded_at) is not bool:
+            raise ValueError("require_recorded_at must be a boolean")
+        self.require_recorded_at = require_recorded_at
         self._db = sqlite3.connect(str(path))
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.create_function("mc_decay", 4, self._decay, deterministic=True)
@@ -99,6 +102,10 @@ class TemporalCausalGraph:
         self._db.close()
 
     def add_event(self, event: TemporalEvent) -> None:
+        # Opt-in bitemporal discipline: implicit event-time recording dates
+        # can leak backfilled facts into historical as_of queries.
+        if self.require_recorded_at and event.recorded_at is None:
+            raise ValueError("recorded_at is required in strict provenance mode")
         _nonempty(event.id, event.entity, event.kind, event.source)
         event_at = _utc(event.at)
         recorded_at = _utc(event.recorded_at) if event.recorded_at is not None else event_at
@@ -122,6 +129,8 @@ class TemporalCausalGraph:
         return TemporalEvent(key, entity, kind, _datetime(event_at), source, _datetime(recorded_at))
 
     def add_edge(self, edge: CausalEdge) -> None:
+        if self.require_recorded_at and edge.recorded_at is None:
+            raise ValueError("recorded_at is required in strict provenance mode")
         _nonempty(edge.id, edge.cause, edge.effect, edge.source)
         if edge.evidence not in ("observed", "inferred", "assumed"):
             raise ValueError("unsupported evidence class")

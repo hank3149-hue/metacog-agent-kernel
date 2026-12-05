@@ -626,7 +626,7 @@ class HeuristicCritic:
                     reasons.append(f"criterion failed: '{needle}' missing from node '{node_id}' output")
             elif kind == "file_exists":
                 target = str(criterion.get("target"))
-                exists = bool(sandbox and (sandbox.root / target).is_file())
+                exists = bool(sandbox and sandbox.is_regular_file(target))
                 if not exists and dry_run:
                     exists = any(
                         record.ok
@@ -658,8 +658,10 @@ class HeuristicCritic:
                 reasons.append(f"{record.step.tool}: {record.error}")
 
         total = len(plan.success_criteria)
-        score = (met / total) if total else (0.0 if failures else 1.0)
-        ok = met == total and not denied and not failures
+        if not total:
+            reasons.append("no success criteria were supplied; goal completion is unverified")
+        score = (met / total) if total else 0.0
+        ok = total > 0 and met == total and not denied and not failures
         suggestion = None
         if failed_criteria:
             if any("was not created" in reason for reason in reasons):

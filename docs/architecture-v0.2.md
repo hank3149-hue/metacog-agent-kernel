@@ -55,3 +55,19 @@ Provider tools, MCP sampling, HTTP MCP, and autonomous effect approvals are not 
 - Opt-in next gates: run a consented real-model contract smoke per provider; record
   model and SDK versions, status, latency, token use, and safe fallback/stop
   behavior. Do not include credentials, provider payloads, or private files.
+
+## Local hardening addendum (2026-12-05; not upstream-merged)
+
+Read [`hardening-audit-2026-12-05.md`](hardening-audit-2026-12-05.md) for reproducible counterexamples and results.
+The guardrail rejects non-finite confidence before permission decisions, and the
+policy/budget constructors reject misleading truthy permission strings, NaN limits,
+and negative or ill-typed counters. The synchronous
+step budget is reserved after the pre-action gate, matching the async boundary.
+`AsyncDAGExecutor.execute(..., cancel_prepared_on_denial=True)` is an optional
+strict-preparation mode; the legacy default is preserved.
+`TemporalCausalGraph(require_recorded_at=True)` refuses unstamped provenance
+on events and edges; this does not authenticate timestamps or prove causality.
+The MCP result contract accepts validated snake_case and camelCase SDK fields
+but remains fail-closed on errors, inconsistent aliases, and malformed content.
+Provider telemetry records latency and outcome without copying model inputs.
+No source-only change is evidence of successful live provider, NPU, or PyPI deployment.

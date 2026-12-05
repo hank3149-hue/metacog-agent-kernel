@@ -8,6 +8,7 @@ written into the run trace, so a human can audit why an action happened.
 from __future__ import annotations
 
 import time
+import math
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Protocol
@@ -82,7 +83,7 @@ def approve_all(_: ApprovalRequest) -> bool:
     return True
 
 
-@dataclass
+@dataclass(frozen=True)
 class GuardrailPolicy:
     """Thresholds that decide when the kernel may act on its own."""
 
@@ -96,6 +97,36 @@ class GuardrailPolicy:
     max_tokens: int = 20_000
     max_consecutive_failures: int = 2
     dry_run: bool = False
+
+    def __post_init__(self) -> None:
+        # Reject numeric NaN and truthy text booleans at the policy authority
+        # boundary; both can otherwise invert safety decisions.
+        for key in ("min_confidence", "hard_min_confidence"):
+            value = getattr(self, key)
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) or not 0 <= value <= 1):
+                raise ValueError(f"invalid guardrail threshold: {key}")
+        if self.hard_min_confidence > self.min_confidence:
+            raise ValueError("hard_min_confidence cannot exceed min_confidence")
+        for key in ("allow_critical", "dry_run"):
+            if type(getattr(self, key)) is not bool:
+                raise ValueError(f"invalid boolean policy flag: {key}")
+        if (isinstance(self.blocked_tools, (str, bytes))
+                or not isinstance(self.blocked_tools, (set, frozenset))
+                or not all(isinstance(name, str) and name for name in self.blocked_tools)):
+            raise ValueError("blocked_tools must be a set of nonempty tool names")
+        # Accept a set at construction for compatibility, but store only an
+        # immutable capability denylist so it cannot be edited after validation.
+        object.__setattr__(self, "blocked_tools", frozenset(self.blocked_tools))
+        for key in ("max_steps", "max_tool_calls", "max_tokens"):
+            value = getattr(self, key)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"invalid policy budget: {key}")
+        if type(self.max_consecutive_failures) is not int or self.max_consecutive_failures < 1:
+            raise ValueError("max_consecutive_failures must be positive")
+        if (isinstance(self.max_seconds, bool) or not isinstance(self.max_seconds, (int, float))
+                or not math.isfinite(self.max_seconds) or self.max_seconds < 0):
+            raise ValueError("max_seconds must be finite and nonnegative")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -143,11 +174,34 @@ class Budget:
     tokens: int = 0
     started: float = field(default_factory=time.perf_counter)
 
+    def __post_init__(self) -> None:
+        for key in ("max_steps", "max_tool_calls", "max_tokens", "steps", "tool_calls", "tokens"):
+            value = getattr(self, key)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"invalid budget counter or limit: {key}")
+        if (isinstance(self.max_seconds, bool) or not isinstance(self.max_seconds, (int, float))
+                or not math.isfinite(self.max_seconds) or self.max_seconds < 0):
+            raise ValueError("max_seconds must be finite and nonnegative")
+        if (isinstance(self.started, bool) or not isinstance(self.started, (int, float))
+                or not math.isfinite(self.started)):
+            raise ValueError("budget started clock must be finite")
+
     @property
     def elapsed(self) -> float:
         return time.perf_counter() - self.started
 
     def stop_reason(self) -> str | None:
+        # Budget is mutable by design (usage counters); validate again at the
+        # authority boundary to catch cap/counter drift after initialization.
+        for key in ("max_steps", "max_tool_calls", "max_tokens", "steps", "tool_calls", "tokens"):
+            value = getattr(self, key)
+            if type(value) is not int or value < 0:
+                return "invalid budget state"
+        if (isinstance(self.max_seconds, bool) or not isinstance(self.max_seconds, (int, float))
+                or not math.isfinite(self.max_seconds) or self.max_seconds < 0
+                or isinstance(self.started, bool) or not isinstance(self.started, (int, float))
+                or not math.isfinite(self.started)):
+            return "invalid budget state"
         if self.steps >= self.max_steps:
             return f"step budget exhausted ({self.steps}/{self.max_steps})"
         if self.tool_calls >= self.max_tool_calls:
@@ -159,7 +213,9 @@ class Budget:
         return None
 
     def spend_tokens(self, count: int) -> None:
-        self.tokens += max(0, int(count))
+        if type(count) is not int or count < 0:
+            raise ValueError("token expenditure must be a nonnegative integer")
+        self.tokens += count
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -242,6 +298,12 @@ class Guardrail:
         dry_run: bool | None = None,
     ) -> GateDecision:
         dry = self.policy.dry_run if dry_run is None else dry_run
+        # A NaN comparison is always false: without this check, NaN/inf
+        # confidence can bypass the hard floor and grant an ALLOW decision.
+        if (isinstance(confidence, bool) or not isinstance(confidence, (int, float))
+                or not math.isfinite(confidence) or not 0 <= confidence <= 1):
+            return GateDecision(Decision.DENY, spec.risk, spec.risk.score, 0.0,
+                                ["confidence must be a finite number in [0, 1]"])
         exhausted = budget.stop_reason()
         if exhausted:
             return GateDecision(

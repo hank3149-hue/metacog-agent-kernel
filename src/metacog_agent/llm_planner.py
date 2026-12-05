@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import PurePosixPath
 import re
+import time
 from typing import Sequence
 
 from .backends import BackendError, BackendRefusal, LLMBackend, PlanRequest
@@ -31,12 +32,18 @@ class LLMPolicy:
     max_depth: int = 4
 
     def __post_init__(self):
+        if type(self.allow_inference) is not bool or type(self.share_goal) is not bool:
+            raise ValueError("LLM capability and goal-sharing flags must be booleans")
+        if isinstance(self.allowed_paths, (str, bytes)) or not isinstance(self.allowed_paths, (list, tuple)):
+            raise ValueError("allowed_paths must be a sequence of paths")
+        object.__setattr__(self, "allowed_paths", tuple(self.allowed_paths))
         for key, lower, upper in (("max_calls", 1, 8), ("max_output_tokens", 32, 8192),
                 ("max_candidates", 1, 8), ("max_nodes", 1, 32), ("max_depth", 1, 16)):
             value = getattr(self, key)
             if type(value) is not int or not lower <= value <= upper:
                 raise ValueError(f"invalid limit: {key}")
-        if not math.isfinite(self.timeout_s) or not 0 < self.timeout_s <= 60:
+        if (isinstance(self.timeout_s, bool) or not isinstance(self.timeout_s, (int, float))
+                or not math.isfinite(self.timeout_s) or not 0 < self.timeout_s <= 60):
             raise ValueError("invalid timeout")
         if len(self.allowed_paths) > 32 or not all(_safe_path(p) for p in self.allowed_paths):
             raise ValueError("approved paths must be relative sandbox paths")
@@ -122,18 +129,25 @@ class LLMPlanner:
             # Reserve estimated input plus output ceiling before I/O; do not treat this as a bill.
             self._budget.spend_tokens(estimate + p.max_output_tokens)
         self._calls += 1
+        request_started = time.perf_counter()
         try:
             response = self.backend.generate(request)
         except BackendRefusal:
-            self._emit("llm_refusal", phase=phase, reason="provider_refusal")
+            self._emit("llm_refusal", phase=phase, reason="provider_refusal",
+                       latency_ms=round(1000 * (time.perf_counter() - request_started), 2))
             raise BackendRefusal("provider_refusal") from None
         except BackendError as exc:
-            return fallback(str(exc) if str(exc) in _CODES else "provider_error")
+            code = str(exc) if str(exc) in _CODES else "provider_error"
+            self._emit("llm_backend_error", phase=phase, reason=code,
+                       latency_ms=round(1000 * (time.perf_counter() - request_started), 2))
+            return fallback(code)
+        latency_ms = round(1000 * (time.perf_counter() - request_started), 2)
         try:
             plans = self._decode(response.text, anchor, tools, paths)
         except (ValueError, PlanError, TypeError, AttributeError, RecursionError):
+            self._emit("llm_invalid_contract", phase=phase, latency_ms=latency_ms)
             return fallback("invalid_plan_response")
-        self._emit("llm_candidates", phase=phase, count=len(plans),
+        self._emit("llm_candidates", phase=phase, count=len(plans), latency_ms=latency_ms,
                    input_tokens=response.input_tokens, output_tokens=response.output_tokens)
         return plans
 
