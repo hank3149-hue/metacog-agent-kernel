@@ -1,0 +1,45 @@
+{
+  "candidate": "0.2.2.dev0",
+  "date_kst": "2026-12-06",
+  "baseline_commit": "0225ef2838592884934fcb2dcfe4e89ff66ace4d",
+  "baseline_local": "315 passed, 1 skipped (CPython 3.13.18)",
+  "fail_first": {
+    "probes_reproduced_on_baseline": 9,
+    "probes_after_fix": "0 reproduced",
+    "fourth_pass_tests_failed_on_baseline": 42,
+    "fourth_pass_tests_passing_on_both": 16,
+    "excluded_from_baseline_run": "catastrophic regex test (baseline does not terminate)"
+  },
+  "final_pytest": {
+    "py3.13_plain": "391 passed, 1 skipped",
+    "py3.13_offline_guard": "391 passed, 1 skipped",
+    "py3.10_offline": "391 passed, 1 skipped",
+    "py3.11_offline": "391 passed, 1 skipped",
+    "py3.12_offline": "391 passed, 1 skipped",
+    "py3.13_all_extras": "392 passed"
+  },
+  "pip_check_all_extras": "compatible",
+  "benchmark_same_host": {
+    "baseline": {
+      "tasks": 4,
+      "passes": 8,
+      "blocked": 2,
+      "avg_attempts_first": 1.25,
+      "avg_attempts_last": 1.0
+    },
+    "candidate": {
+      "tasks": 4,
+      "passes": 8,
+      "blocked": 2,
+      "avg_attempts_first": 1.25,
+      "avg_attempts_last": 1.0
+    }
+  },
+  "build": "wheel+sdist built; twine check --strict PASSED; clean wheel venv CLI/run/benchmark OK",
+  "repository_hygiene": "clean (tree and full history)",
+  "live_providers": "UNVERIFIED",
+  "real_NPU": "UNVERIFIED (evidence_level none)",
+  "windows_and_macos": "UNVERIFIED (regex worker and pinned HTTPS untested there)",
+  "remote_CI": "see HANDOFF_CHANGELOG.md read-back",
+  "GitHub_merge": "see HANDOFF_CHANGELOG.md read-back"
+}

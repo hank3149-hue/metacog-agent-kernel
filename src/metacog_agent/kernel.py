@@ -31,10 +31,21 @@ from .planner import (
     classify_intent,
     resolve_placeholders,
 )
-from .tools import Sandbox, ToolContext, ToolError, ToolRegistry, default_registry
+from .tools import (
+    SideEffect,
+    Sandbox,
+    ToolContext,
+    ToolError,
+    ToolRegistry,
+    ToolTimeout,
+    default_registry,
+)
 from .trace import RunTrace
 
 __all__ = ["KernelConfig", "KernelResult", "MetacogKernel"]
+
+# Effects that cannot be assumed absent when the call's completion is unknown.
+_EFFECTFUL = frozenset({SideEffect.WRITE, SideEffect.DESTRUCTIVE, SideEffect.EXTERNAL})
 
 StageListener = Callable[[str, str, dict[str, Any]], None]
 
@@ -194,7 +205,7 @@ class MetacogKernel:
             max_tokens=policy.max_tokens,
         )
         self.trace = RunTrace(run_id="init", goal="")
-        self._pending_undo: list[tuple[Any, dict[str, Any], Any, ToolContext]] = []
+        self._pending_undo: list[tuple[Any, dict[str, Any], Any, ToolContext, ActionRecord]] = []
         self._alternatives: list[dict[str, Any]] = []
         self._hypothesis_rounds: list[dict[str, Any]] = []
 
@@ -203,7 +214,11 @@ class MetacogKernel:
     # ------------------------------------------------------------------ #
     def observe(self, goal: str, context: dict[str, Any] | None = None) -> Observation:
         intent = classify_intent(goal)
-        episodes = self.memory.recall_episodes(goal, k=self.config.memory_k_episodes)
+        # Episodes with no lexical overlap are not evidence about this goal; the
+        # recall blend would otherwise give them ~0.4 from recency and reward.
+        episodes = self.memory.recall_episodes(
+            goal, k=self.config.memory_k_episodes, require_overlap=True
+        )
         lessons = self.memory.recall_lessons(
             goal, k=self.config.memory_k_lessons, min_score=self.config.min_lesson_score
         )
@@ -244,6 +259,8 @@ class MetacogKernel:
         candidates = self.planner.propose(observation)
         scored: list[dict[str, Any]] = []
         for plan in candidates:
+            if plan.prior_confidence is None:
+                plan.prior_confidence = plan.confidence
             plan.confidence = self._calibrate(plan.confidence, observation)
             scored.append(
                 {
@@ -327,7 +344,8 @@ class MetacogKernel:
             decision = self.guardrail.gate(
                 spec,
                 args,
-                confidence=plan.confidence,
+                # Memory calibration may rank plans but never widen authority.
+                confidence=plan.authority_confidence(),
                 budget=self.budget,
                 goal=observation.goal,
             )
@@ -390,25 +408,40 @@ class MetacogKernel:
 
             tool_context = ToolContext(sandbox=self.sandbox, dry_run=self.guardrail.policy.dry_run)
             started = time.perf_counter()
+            step = Step(node.tool, args, node.rationale, node.origin)
+            effectful = spec.side_effect in _EFFECTFUL and not tool_context.dry_run
+            failure: str | None = None
+            unknown_effect = False
             try:
                 self.budget.tool_calls += 1
                 output = self.tools.invoke(node.tool, args, tool_context)
-                duration = (time.perf_counter() - started) * 1000
+            except ToolTimeout as exc:
+                failure = str(exc)
+                unknown_effect = effectful and exc.still_running
+            except ToolError as exc:
+                failure = str(exc)
+            except Exception as exc:  # noqa: BLE001 - a tool bug must not abort accounting
+                # Do not echo arbitrary exception text (it may carry data); the
+                # type is enough to diagnose. Effects of a crashed effectful
+                # tool are unknown: it may have failed after mutating state.
+                failure = f"unexpected {type(exc).__name__} raised by tool"
+                unknown_effect = effectful
+            duration = (time.perf_counter() - started) * 1000
+            if failure is None:
                 node.status = "done"
                 context[node.id] = output
                 self.budget.spend_tokens(token_estimate(args, output))
-                actions.append(
-                    ActionRecord(
-                        step=Step(node.tool, args, node.rationale, node.origin),
-                        ok=True,
-                        node_id=node.id,
-                        output=output,
-                        risk=decision.risk.value,
-                        duration_ms=duration,
-                    )
+                record = ActionRecord(
+                    step=step,
+                    ok=True,
+                    node_id=node.id,
+                    output=output,
+                    risk=decision.risk.value,
+                    duration_ms=duration,
                 )
+                actions.append(record)
                 if spec.rollback is not None:
-                    self._pending_undo.append((spec, args, output, tool_context))
+                    self._pending_undo.append((spec, args, output, tool_context, record))
                 self._emit(
                     "act",
                     "node_done",
@@ -417,21 +450,31 @@ class MetacogKernel:
                     risk=decision.risk.value,
                     duration_ms=round(duration, 2),
                 )
-            except ToolError as exc:
-                duration = (time.perf_counter() - started) * 1000
+            else:
                 node.status = "failed"
                 failed_nodes.add(node.id)
                 actions.append(
                     ActionRecord(
-                        step=Step(node.tool, args, node.rationale, node.origin),
+                        step=step,
                         ok=False,
                         node_id=node.id,
-                        error=str(exc),
+                        error=failure,
                         risk=decision.risk.value,
                         duration_ms=duration,
+                        side_effects_unknown=unknown_effect,
                     )
                 )
-                self._emit("act", "node_failed", node=node.id, tool=node.tool, error=str(exc))
+                self._emit("act", "node_failed", node=node.id, tool=node.tool, error=failure,
+                           side_effects_unknown=unknown_effect)
+                if unknown_effect:
+                    # Re-planning or retrying now could duplicate a write that is
+                    # still in flight. Halt; an operator must reconcile state.
+                    stop_reason = (
+                        f"`{node.tool}` did not complete cleanly and its side effects are unknown; "
+                        "halted to avoid duplicate or conflicting effects"
+                    )
+                    self._emit("act", "unknown_effect_stop", node=node.id, tool=node.tool)
+                    break
 
             failures = [record for record in actions if not record.ok and not record.denied]
             if len(failures) >= self.guardrail.policy.max_consecutive_failures:
@@ -516,15 +559,21 @@ class MetacogKernel:
     def rollback(self) -> list[str]:
         """Undo every restorable action, newest first."""
         undone: list[str] = []
-        for spec, args, output, context in reversed(self._pending_undo):
+        for spec, args, output, context, record in reversed(self._pending_undo):
             if spec.rollback is None:
                 continue
             try:
                 spec.rollback(context, args, output)
-                undone.append(f"{spec.name}({args.get('path', '')})")
-                self._emit("act", "rollback", tool=spec.name, args=args)
             except Exception as exc:  # noqa: BLE001 - rollback must never mask the run
-                self._emit("act", "rollback_failed", tool=spec.name, error=str(exc))
+                reason = str(exc) if isinstance(exc, ToolError) else f"unexpected {type(exc).__name__}"
+                # Mark the exact record: a failed rollback must never be
+                # reported as rolled back because a sibling call succeeded.
+                record.rollback_error = reason
+                self._emit("act", "rollback_failed", tool=spec.name, node=record.node_id, error=reason)
+            else:
+                record.rolled_back = True
+                undone.append(f"{spec.name}({args.get('path', '')})")
+                self._emit("act", "rollback", tool=spec.name, node=record.node_id, args=args)
         self._pending_undo = []
         return undone
 
@@ -604,9 +653,6 @@ class MetacogKernel:
             undone = self.rollback()
             if undone:
                 self._emit("verify", "rolled_back", tools=undone)
-                for action in all_actions:
-                    if action.ok and action.step.tool in {item.split("(")[0] for item in undone}:
-                        action.rolled_back = True
 
         episode, lessons = self.consolidate(
             observation,
@@ -673,6 +719,8 @@ class MetacogKernel:
     def _select(self, candidates: Sequence[DAGPlan], observation: Observation) -> DAGPlan:
         scored: list[dict[str, Any]] = []
         for plan in candidates:
+            if plan.prior_confidence is None:
+                plan.prior_confidence = plan.confidence
             plan.confidence = self._calibrate(plan.confidence, observation)
             scored.append(
                 {

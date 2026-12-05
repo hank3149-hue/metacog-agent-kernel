@@ -127,6 +127,16 @@ class DAGPlan:
     risk: float = 0.0
     used_lessons: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    # Confidence as proposed by the planner, before memory calibration. Memory
+    # may rank candidates, but it must never *raise* the confidence that the
+    # guardrail uses to decide ALLOW versus ASK (see authority_confidence).
+    prior_confidence: float | None = None
+
+    def authority_confidence(self) -> float:
+        """Confidence the guardrail may act on: memory can only lower it."""
+        if self.prior_confidence is None:
+            return self.confidence
+        return min(self.prior_confidence, self.confidence)
 
     def node(self, node_id: str) -> TaskNode:
         for node in self.nodes:
@@ -182,6 +192,7 @@ class DAGPlan:
             "nodes": [node.to_dict() for node in self.nodes],
             "success_criteria": _jsonable(self.success_criteria),
             "confidence": round(self.confidence, 3),
+            "authority_confidence": round(self.authority_confidence(), 3),
             "risk": round(self.risk, 3),
             "used_lessons": list(self.used_lessons),
             "notes": list(self.notes),
@@ -582,7 +593,9 @@ class HeuristicPlanner:
                         for criterion in plan.success_criteria
                         if criterion.get("node") in remaining_ids or criterion.get("kind") == "file_exists"
                     ],
-                    confidence=max(0.2, plan.confidence - 0.15),
+                    # Derive from authority, not the memory-calibrated ranking
+                    # score: otherwise calibration is laundered into a prior.
+                    confidence=max(0.2, plan.authority_confidence() - 0.15),
                     risk=plan.risk,
                     used_lessons=list(plan.used_lessons),
                     notes=[*plan.notes, f"replanned without: {', '.join(sorted(broken))}"],

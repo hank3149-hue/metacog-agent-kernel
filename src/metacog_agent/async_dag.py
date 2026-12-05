@@ -199,7 +199,9 @@ async def execute_readonly_dag(
     transports should honor cancellation. This executes an existing plan:
     use a critic/independent verification before concluding goal success.
     """
-    if not math.isfinite(plan.confidence) or not 0 <= plan.confidence <= 1:
+    authority = plan.authority_confidence()
+    if (isinstance(authority, bool) or not isinstance(authority, (int, float))
+            or not math.isfinite(authority) or not 0 <= authority <= 1):
         raise ValueError("invalid plan confidence")
     if guardrail.assessor.sandbox is not sandbox:
         raise ValueError("guardrail and read executor must use the same sandbox")
@@ -214,7 +216,7 @@ async def execute_readonly_dag(
         if spec.side_effect not in (SideEffect.READ, SideEffect.NONE):
             raise NodeDenied("effectful tools are not supported by read-only execution")
         args = resolve_placeholders(node.args, dict(deps))
-        decision = guardrail.gate(spec, args, confidence=plan.confidence, budget=budget, goal=plan.goal)
+        decision = guardrail.gate(spec, args, confidence=authority, budget=budget, goal=plan.goal)
         if decision.decision is not Decision.ALLOW or decision.risk not in (Risk.LOW, Risk.MEDIUM):
             raise NodeDenied("guardrail denied action or requires interactive approval")
         charge = token_estimate(node.tool, args)

@@ -21,3 +21,12 @@ htmlcov/
 .ci-bench/
 run.json
 benchmark.md
+
+# Agent-skill / assistant configuration must never be committed
+# (enforced by scripts/check_repository_hygiene.py in CI)
+SKILL.md
+*.skill
+.claude/
+.claude-plugin/
+.codex/
+.agents/

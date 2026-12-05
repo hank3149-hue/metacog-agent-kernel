@@ -140,6 +140,10 @@ class ActionRecord:
     risk: str = "low"
     duration_ms: float = 0.0
     rolled_back: bool = False
+    # Evidence integrity: a timeout or crash of an effectful tool does not mean
+    # its effect was prevented, and a rollback attempt is not a rollback.
+    side_effects_unknown: bool = False
+    rollback_error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -154,6 +158,8 @@ class ActionRecord:
             "duration_ms": round(self.duration_ms, 2),
             "origin": self.step.origin,
             "rolled_back": self.rolled_back,
+            "side_effects_unknown": self.side_effects_unknown,
+            "rollback_error": self.rollback_error,
         }
 
 
