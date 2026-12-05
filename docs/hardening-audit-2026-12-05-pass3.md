@@ -63,3 +63,7 @@ All pass/fail numbers must be read from the validation JSON produced after this 
 ## Rollback and release gate
 
 Revert the newly merged commit via a new reversal commit; do not force-push `main`. Restore an archived source ZIP to a separate worktree for local rollback. No SQLite migration; do not delete persistent memory data. If remote CI is pending/failing, keep the result visibly pending/failing, and do not claim release readiness.
+
+## GitHub Actions first pushed commit: independent evidence and repair
+
+The first dev1 branch push `b9384f2f64bfcc67b37143f6ddd519f78471cdfa` generated workflow run `47532662349`: all-extras integration jobs on Python 3.10 and 3.13 **passed 316 tests** each; minimal `[dev]` jobs on Python 3.10–3.13 **failed**, because `tests/test_hardening_regressions.py` exercised a JSON Schema-dependent MCP fake without listing `jsonschema` in the development test extra. The release distribution job was skipped. Correct the environment declaration by adding `jsonschema>=4.22,<5` to `[dev]`; preserve every regression assertion. All claims of the repaired remote CI must use the subsequent run's exact ID and conclusion after read-back.
