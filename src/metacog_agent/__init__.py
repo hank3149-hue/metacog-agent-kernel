@@ -7,6 +7,8 @@ Public API
 >>> result = kernel.run("Summarize the numbers in metrics.txt")
 """
 
+from .backends import AnthropicBackend, CompatibleBackend, LLMBackend, OpenAIBackend
+from .llm_planner import LLMPlanner, LLMPolicy
 from .guardrail import ApprovalRequest, Decision, Guardrail, GuardrailPolicy
 from .kernel import KernelConfig, KernelResult, MetacogKernel
 from .memory import MemoryStore, derive_lessons, tokenize
@@ -18,6 +20,7 @@ from .trace import RunTrace
 __version__ = "0.1.0"
 
 __all__ = [
+    "AnthropicBackend", "CompatibleBackend", "LLMBackend", "LLMPlanner", "LLMPolicy", "OpenAIBackend",
     "ActionRecord",
     "ApprovalRequest",
     "Critique",

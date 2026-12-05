@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from .guardrail import Budget, Decision, Guardrail, GuardrailPolicy, token_estimate
+from .llm_planner import LLMPlanner
 from .memory import MemoryStore, derive_lessons
 from .models import ActionRecord, Critique, Episode, Lesson, Outcome, Step
 from .planner import (
@@ -532,6 +533,8 @@ class MetacogKernel:
         self.trace.data["tags"] = list(tags or [])
         self._emit("observe", "run_started", config=self.config.to_dict())
 
+        if isinstance(self.planner, LLMPlanner):
+            self.planner.start_run(budget=self.budget, trace=self._emit, registry=self.tools)
         observation = self.observe(goal, context)
         plan = self.hypothesize(observation)
         self.trace.data["plan"] = plan.to_dict()

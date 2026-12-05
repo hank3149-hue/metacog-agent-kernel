@@ -10,6 +10,8 @@ from typing import Any, Sequence
 
 from . import __version__
 from .benchmark import render_benchmark, run_benchmark
+from .backends import AnthropicBackend, BackendRefusal, CompatibleBackend, OpenAIBackend
+from .llm_planner import LLMPlanner, LLMPolicy
 from .guardrail import Guardrail, GuardrailPolicy, ApprovalRequest, approve_all, deny_all
 from .kernel import KernelConfig, KernelResult, MetacogKernel
 from .memory import MemoryStore
@@ -51,6 +53,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-seconds", type=float, default=30.0)
     run.add_argument("--max-tokens", type=int, default=20_000)
     run.add_argument("--trace-dir", help="write <run>.jsonl and <run>.md here")
+    run.add_argument("--backend", choices=["offline", "openai", "anthropic", "compatible"], default="offline")
+    run.add_argument("--model", help="explicit model ID for a selected provider")
+    run.add_argument("--base-url", help="loopback /v1 endpoint for the compatible backend")
+    run.add_argument("--allow-inference", action="store_true", help="permit selected provider I/O")
+    run.add_argument("--share-goal", action="store_true", help="send exact goal to the provider")
+    run.add_argument("--allow-path", action="append", default=[], help="allow a relative path and share its name with the provider")
     run.add_argument("--verbose", action="store_true", help="stream stage events to stderr")
     run.add_argument("--json", action="store_true", help="print the full result as JSON")
 
@@ -113,8 +121,31 @@ def _build_kernel(args: argparse.Namespace, memory: MemoryStore) -> MetacogKerne
     approver = approve_all if args.yes else (_interactive_approver if sys.stdin.isatty() else deny_all)
     guardrail = Guardrail(policy, sandbox=sandbox, approver=approver)
     listener = _verbose_listener if getattr(args, "verbose", False) else None
+    planner = None
+    backend_name = getattr(args, "backend", "offline")
+    if backend_name != "offline":
+        if not args.model or not args.allow_inference:
+            raise SystemExit("a provider needs --model and --allow-inference")
+        if backend_name == "compatible":
+            if not args.base_url:
+                raise SystemExit("compatible backend needs --base-url")
+            try:
+                backend = CompatibleBackend(args.model, base_url=args.base_url)
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from None
+        else:
+            if args.base_url:
+                raise SystemExit("--base-url is only supported for compatible backend")
+            factory = OpenAIBackend if backend_name == "openai" else AnthropicBackend
+            backend = factory(args.model)
+        try:
+            planner = LLMPlanner(backend, policy=LLMPolicy(allow_inference=True,
+                share_goal=args.share_goal, allowed_paths=tuple(args.allow_path)))
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
     return MetacogKernel(
         sandbox=sandbox,
+        planner=planner,
         tools=default_registry(),
         memory=memory,
         guardrail=guardrail,
@@ -150,6 +181,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     try:
         kernel = _build_kernel(args, memory)
         result = kernel.run(args.goal, _parse_context(args.context))
+    except BackendRefusal:
+        print("Planning stopped: provider refused; offline fallback was not invoked.", file=sys.stderr)
+        return 2
     finally:
         memory.close()
     _emit_result(result, args.json)
