@@ -161,8 +161,8 @@ Second-pass sandbox and policy hardening.
 - `llm_planner.py` validates sharing flags and snapshots allowed paths; `mcp_bridge.py` requires
   literal opt-in; `hardware.py` and the `npu-readiness` command provide a read-only provider
   inventory.
-- Validation: 304 passed, 1 skipped on Python 3.13.5. CI on the first 0.2.1.dev1 commit failed its
-  minimal jobs for the missing test dependency described above; the repaired commit passed.
+- Validation: 304 passed, 1 skipped on Python 3.13.5. The CI dependency repair that followed
+  this candidate is recorded under 0.2.1.dev1.
 
 ## 0.2.0 — 2026-12-05
 

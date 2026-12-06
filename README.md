@@ -610,6 +610,8 @@ asserted through its JSON output, plus the benchmark) so the packaging entry poi
 
 MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Hank Choi.
 
+Version history: [CHANGELOG.md](CHANGELOG.md).
+
 
 ## Unreleased 0.2.1.dev0 security candidate (2026-12-05)
 
