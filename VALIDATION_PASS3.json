@@ -18,7 +18,7 @@
   "live_providers": "UNVERIFIED",
   "MCP_stdio_on_this_host": "UNVERIFIED",
   "real_NPU": "UNVERIFIED",
-  "CI_for_new_candidate": "UNVERIFIED until remote run",
+  "CI_for_new_candidate": "UNVERIFIED at audit time",
   "twine_strict_for_new_candidate": "UNVERIFIED locally",
-  "GitHub_merge": "UNVERIFIED until readback"
+  "merge": "not recorded at audit time"
 }

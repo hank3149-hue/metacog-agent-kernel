@@ -28,9 +28,9 @@
     "passed": 405,
     "skipped": 1
   },
-  "candidate_test_results": "locally executed; remote status pending",
+  "candidate_test_results": "locally executed; remote status not recorded at audit time",
   "provider_live_calls": "UNVERIFIED",
   "real_npu_inference": "UNVERIFIED",
   "old_git_history_scan": "PENDING remote CI",
-  "merge": "PENDING remote readback"
+  "merge": "not recorded at audit time"
 }

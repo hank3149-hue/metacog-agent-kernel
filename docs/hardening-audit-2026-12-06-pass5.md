@@ -1,6 +1,6 @@
 # Fifth-pass independent evidence and privacy hardening (0.2.2.dev1)
 
-Source of truth: public main commit 442043516edf8bf460bba6d15c1d76fbeb2948f2 (retrieved 2026-12-06). Earlier source distribution was obtained from GitHub Actions run 47535551688, not reconstructed from memory. All tests use synthetic examples. No private prompt corpus, personal instruction documents, names of private tools or personal assistant configuration text are included.
+Baseline: public main commit 442043516edf8bf460bba6d15c1d76fbeb2948f2 (retrieved 2026-12-06). The source distribution under test was built by GitHub Actions run 47535551688, not reconstructed by hand. All tests use synthetic examples. No private prompt corpus, personal instruction document or private tool name is included.
 
 ## Executive decision
 
@@ -19,7 +19,7 @@ A successful checkout CI is not sufficient evidence of source-distribution test 
 | P5-07 | Historical filename checks missed previously committed definition body later deleted from HEAD | Inspect reachable historical blob content and commit-message bodies |
 | P5-08 | Caller-supplied recorded_at could put late knowledge into earlier as_of results | Add operator-clock ingest methods and append-only, as-of-aware evidence retraction |
 
-The history tests use only wholly invented short text, not any user's stored private instructions. No private corpus is embedded in CI. Optional --private-reference-dir must point to an external location; content fingerprints remain in memory and are not uploaded, printed or committed. Detection limitations include short, paraphrased, binary, encrypted or otherwise unrecognized content, unreachable Git objects, remote clones and any unprovided private references. Full confidence in the absence of all historic disclosures is not achievable through pattern checks alone. No Git history was rewritten.
+The history tests use only wholly invented short text, not any stored private instruction. No private corpus is embedded in CI. Optional --private-reference-dir must point to an external location; content fingerprints remain in memory and are not uploaded, printed or committed. Detection limitations include short, paraphrased, binary, encrypted or otherwise unrecognized content, unreachable Git objects, remote clones and any unprovided private references. Full confidence in the absence of all historic disclosures is not achievable through pattern checks alone. No Git history was rewritten.
 
 ## SNM (qualitative dependency graph)
 
@@ -62,6 +62,6 @@ Reproduce:
   python -m build
   python -m twine check --strict dist/*
 
-Remote CI and merge must be checked against the actual new commit before claiming completion; earlier success is not transferable.
+Remote CI must be checked against the exact commit before completion is claimed; an earlier successful run is not transferable.
 
-Rollback: revert the exact merge commit with a NEW commit (git revert -m 1 MERGE_SHA); do not force-push main. A previously written temporal retraction is persistent data and is not silently destroyed by a source rollback.
+Rollback: revert the change with a new commit (git revert -m 1 MERGE_SHA); public history is not rewritten. A previously written temporal retraction is persistent data and is not silently destroyed by a source rollback.

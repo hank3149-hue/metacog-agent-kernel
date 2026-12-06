@@ -33,6 +33,6 @@
   "local_twine_strict": "UNVERIFIED (twine not available locally; remote CI must check)",
   "live_providers": "UNVERIFIED",
   "real_hardware_NPU": "UNVERIFIED",
-  "remote_push_pr_merge": "UNVERIFIED until GitHub connector readback",
+  "remote_ci_and_merge": "not recorded at audit time",
   "privacy": "No private reference material supplied or included; repository hygiene detects known public patterns but does not prove no possible paraphrases"
 }

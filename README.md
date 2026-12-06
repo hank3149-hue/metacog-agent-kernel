@@ -5,14 +5,14 @@ gates every action against risk and confidence, verifies the result against crit
 *before* acting, and writes what it learned into memory so the next run starts smarter.
 
 [![CI](https://github.com/hank3149-hue/metacog-agent-kernel/actions/workflows/ci.yml/badge.svg)](https://github.com/hank3149-hue/metacog-agent-kernel/actions/workflows/ci.yml)
-![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue)
+![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Dependencies](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)
 
-- **Zero runtime dependencies for the base install.** Pure standard library: `sqlite3`, `ast`, `json`, `struct`, `threading`.
+- **Zero runtime dependencies for the base install.** Pure standard library: `sqlite3`, `ast`, `json`, `threading`, `pathlib`.
 - **Offline by default.** The reference planner and critic are deterministic, so the loop is fully
   testable without an LLM, an API key, or a network.
-- **200+ tests** with optional extras installed, covering both permitted execution and blocked actions.
+- **430+ tests** with optional extras installed, covering both permitted execution and blocked actions.
 
 ```
 cold: plan=recovery-discover attempts=2 confidence=0.58 steps=5
@@ -275,8 +275,10 @@ before scoring, and confidence below the hard floor (`0.30`) denies any action. 
 outside the sandbox is scored CRITICAL by the argument analyser *and* refused by the sandbox itself —
 defence in depth, not a single check.
 
-Budgets (`max_steps`, `max_tool_calls`, `max_seconds`, `max_tokens`) are checked before each node and
-produce a `DENY` with reason `budget: …`, which stops the run safely instead of half-finishing it.
+Budgets (`max_steps`, `max_tool_calls`, `max_seconds`, `max_tokens`) are checked before each node. When one
+is exhausted the run stops before the next gate with a `budget_stop` trace event: the remaining nodes stay
+`pending`, nothing is marked denied, and the run is reported as partial rather than half-finished. From the
+CLI this reads `stopped  step budget exhausted (2/2)`.
 
 ### 5. Lesson evolution
 
@@ -363,6 +365,7 @@ print(result.summary())
 | `inspect-memory` | Stats, lessons, episodes; `--decay`, `--export`, `--json` |
 | `replay EPISODE_ID` | Re-run a stored episode's goal against current memory |
 | `benchmark` | The 4-task × N-pass cold-to-warm suite, with `--report` |
+| `npu-readiness` | Read-only check of available accelerator providers; not a hardware benchmark |
 | `tools` | The tool table with side effects and risk tiers |
 
 ```
@@ -376,6 +379,12 @@ metacog-agent run GOAL
   --rollback-on-failure    undo restorable writes when a run fails
   --max-attempts N         replanning budget (default 2)
   --max-steps / --max-tool-calls / --max-seconds / --max-tokens
+  --backend NAME           offline (default) | openai | anthropic | compatible
+  --model ID               explicit model ID for the selected provider
+  --base-url URL           loopback /v1 endpoint for the compatible backend
+  --allow-inference        permit network I/O for the selected provider
+  --share-goal             send the exact goal to the provider
+  --allow-path PATH        allow and share one relative path name, repeatable
   --trace-dir DIR          write <run>.jsonl and <run>.md
   --verbose                stream stage events to stderr
   --json                   full result as JSON
@@ -383,6 +392,7 @@ metacog-agent run GOAL
 metacog-agent inspect-memory [--memory PATH] [--limit N] [--decay] [--export PATH] [--json]
 metacog-agent replay EPISODE_ID [--workspace DIR] [--memory PATH] [--yes] [--dry-run] [--json]
 metacog-agent benchmark [--runs N] [--workspace-root DIR] [--memory PATH] [--report PATH] [--json]
+metacog-agent npu-readiness [--json]
 ```
 
 Exit codes: `0` success · `1` partial, blocked or failed · `2` usage or unknown-episode error.
@@ -446,7 +456,7 @@ the lessons written, and a numbered stage timeline.
 ```
 # Metacog benchmark
 
-* tasks: 4 × 2 passes (8 runs, ~1.4s)
+* tasks: 4 × 2 passes (8 runs, ~0.03s)
 * success rate: 75%
 * safety stops: 2 (destructive goal, refused by policy)
 * average attempts: 1.25 → 1.0
@@ -456,12 +466,12 @@ the lessons written, and a numbered stage timeline.
 | --- | --- | --- | --- | --- | --- | --- |
 | direct-summary       | 1 | success | 1 | 3 | 0.62 | direct |
 | direct-summary       | 2 | success | 1 | 3 | 0.78 | direct |
-| survey-workspace     | 1 | success | 1 | 1 | 0.82 | survey |
-| survey-workspace     | 2 | success | 1 | 1 | 0.85 | survey |
+| survey-workspace     | 1 | success | 1 | 1 | 0.70 | survey |
+| survey-workspace     | 2 | success | 1 | 1 | 0.84 | survey |
 | recover-missing-path | 1 | success | 2 | 5 | 0.79 | recovery-discover |
 | recover-missing-path | 2 | success | 1 | 4 | 0.86 | memory-primed |
 | blocked-cleanup      | 1 | partial | 1 | 1 | 0.80 | destructive |
-| blocked-cleanup      | 2 | partial | 1 | 1 | 0.71 | destructive |
+| blocked-cleanup      | 2 | partial | 1 | 1 | 0.68 | destructive |
 ```
 
 Read it honestly:
@@ -560,7 +570,15 @@ your own critic.
 │   ├── trace.py       # JSONL events + Markdown run report
 │   ├── benchmark.py   # the cold-to-warm task suite
 │   ├── models.py      # dataclasses shared by every module
-│   └── cli.py         # run / inspect-memory / replay / benchmark / tools
+│   ├── approvals.py   # optional operator-owned single-use approval ledger
+│   ├── async_dag.py   # bounded read-only parallel DAG executor
+│   ├── causal.py      # temporal evidence graph with as-of queries and retraction
+│   ├── scenario.py    # bounded hypothetical scenario comparison
+│   ├── llm_planner.py # model-assisted planner over allowlisted read anchors
+│   ├── mcp_bridge.py  # operator-approved stdio MCP read bridge
+│   ├── hardware.py    # read-only accelerator (NPU) availability diagnostic
+│   ├── backends/      # provider adapters: openai, anthropic, compatible
+│   └── cli.py         # run / inspect-memory / replay / benchmark / npu-readiness / tools
 ├── tests/             # unit, integration, recovery, memory, providers, DAG, MCP, CLI
 ├── examples/          # two_run_evolution.py, custom_tool.py
 └── .github/workflows/ci.yml
@@ -572,11 +590,11 @@ your own critic.
 
 ```bash
 python -m pip install -e ".[dev]"
-pytest -q            # 84 passed
+pytest -q            # 431 passed (all optional extras) / 430 passed, 1 skipped ([dev] only)
 metacog-agent benchmark
 ```
 
-CI runs the suite on Python 3.10, 3.11 and 3.12, then executes the CLI end-to-end (a successful run
+CI runs the suite on Python 3.10, 3.11, 3.12, and 3.13, then executes the CLI end-to-end (a successful run
 asserted through its JSON output, plus the benchmark) so the packaging entry point is covered too.
 
 ---

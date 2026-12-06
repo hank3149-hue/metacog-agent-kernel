@@ -1,17 +1,17 @@
 # metacog-agent-kernel v0.2.0 — local hardening audit (unreleased)
 
 **Audit date:** 2026-12-05 (KST)  
-**Authority:** user-authorized offline audit and source artifact, **not** authorization to push, publish, merge, or initiate paid model calls.  
+**Scope:** an offline audit of the named baseline and the patched source tree. No publication, package upload or paid model call is part of this audit.  
 **Upstream source:** `hank3149-hue/metacog-agent-kernel`, `jarv/metacog-v02`, `6320f401436eb090cf3098c1d25923c4522e48a4`.  
-**Artifact state:** local working-tree patch, not committed to GitHub, not a published release.
+**Artifact state:** unreleased development patch; not a published distribution.
 
 ## Executive assessment
 
 The remote feature branch was identical to the specified baseline commit (0 ahead / 0 behind / 0 changed files in GitHub compare). GitHub Actions run `47524976567` concluded success; its jobs included four offline Python jobs, two SDK-contract jobs, and a distributions job. Inspected job logs reported `179 passed, 1 skipped` for an offline job, `201 passed` in a full-extras job, and `PASSED` for strict Twine checks on **upstream** wheel/sdist. Those remote results do not verify this local patch.
 
-The supplied ZIP had 57 members and passed ZIP CRC inspection. Four sampled Git blob SHA-1 identifiers (`HANDOFF_CHANGELOG.md`, `docs/architecture-v0.2.md`, `async_dag.py`, `llm_planner.py`) matched the remote feature branch. This establishes sampled content identity, not full archive byte identity.
+The baseline source archive had 57 members and passed ZIP CRC inspection. Four sampled Git blob SHA-1 identifiers (`CHANGELOG.md`, `docs/architecture-v0.2.md`, `async_dag.py`, `llm_planner.py`) matched the baseline commit. This establishes sampled content identity, not full archive byte identity.
 
-On Python 3.13.5, the supplied baseline completed `200 passed, 1 skipped` (`pytest` without the missing pytest-socket plugin). The modified tree completed **231 passed, 1 skipped**, also under a process-level IPv4/IPv6 socket guard. The skipped test uses the missing optional `mcp` SDK; no local real MCP stdio integration was represented as passing.
+On Python 3.13.5, the baseline completed `200 passed, 1 skipped` (`pytest` without the missing pytest-socket plugin). The modified tree completed **231 passed, 1 skipped**, also under a process-level IPv4/IPv6 socket guard. The skipped test uses the missing optional `mcp` SDK; no local real MCP stdio integration was represented as passing.
 
 ## Verified counterexamples and changes
 
@@ -25,7 +25,7 @@ On Python 3.13.5, the supplied baseline completed `200 passed, 1 skipped` (`pyte
 | H-05 (compatibility) | Bridge only read MCP `isError`/`structuredContent` attribute names | Also accept new SDK-style `is_error`/`structured_content`; reject missing or contradictory flags and mismatched structured aliases | Synthetic snake_case-success, flag-conflict, output-schema-failure test | Python MCP SDK beyond the upstream pinned version is **not** live-installed or integration-validated here |
 | H-06 (observability) | No model-call latency recorded alongside candidate and transport outcome | Record milliseconds, safe error code, and existing token fields without writing raw model payloads | Existing injected SDK/LLM regression suite passes | No live provider latency, invoiced tokens, or NPU profiling is claimed |
 
-The user-provided ZIP already contained protective handling for truncated OpenAI/Anthropic/local model responses and provider refusals; this audit did not find evidence that those paths should be removed. A provider refusal still terminates the model path rather than falling back around its safety decision.
+The baseline already contained protective handling for truncated OpenAI/Anthropic/local model responses and provider refusals; this audit did not find evidence that those paths should be removed. A provider refusal still terminates the model path rather than falling back around its safety decision.
 
 ## Elenchus — the invalid assumption
 
@@ -71,23 +71,23 @@ PYTHONPATH=src python -m metacog_agent benchmark --json
 # summary: 4 tasks, 8 passes, 2 blocked; average attempts 1.25 -> 1.0
 ```
 
-Offline build and clean install were run directly in the container with `setuptools.build_meta.build_wheel()` and `.build_sdist()` using installed setuptools (the standalone `build` package was unavailable). Wheel install was executed in a freshly created venv via `pip install --no-index --no-deps` followed by installed CLI version, read-only inspect, and benchmark smoke tests; all passed. The **patched** distributions have *not* been locally checked with `python -m twine check --strict`, because `twine` could not be installed in the network-isolated container. The upstream CI passed that strict check on the **unpatched** commit. No assertion of complete equivalent strict validation is made.
+Offline build and clean install were run directly in the audit environment with `setuptools.build_meta.build_wheel()` and `.build_sdist()` using installed setuptools (the standalone `build` package was unavailable). Wheel install was executed in a freshly created venv via `pip install --no-index --no-deps` followed by installed CLI version, read-only inspect, and benchmark smoke tests; all passed. The **patched** distributions have *not* been locally checked with `python -m twine check --strict`, because the network-isolated audit environment could not install it. The upstream CI passed that strict check on the **unpatched** commit. No assertion of complete equivalent strict validation is made.
 
 ## Unresolved risks and acceptance gates
 
 - **UNVERIFIED live providers:** No paid API approval or provider credentials were used. Fake SDK tests establish adapter call/response contracts only, not vendor uptime, model behavior, latency, billing, or API-version compatibility on live systems.
-- **UNVERIFIED current Actions:** The successful run belongs to baseline commit `6320f401...`; this local patch is not pushed, so there is no modified-commit GitHub Actions result.
-- **UNVERIFIED publication:** No PyPI upload, tag, merge, or release was performed. Distribution version is still `0.2.0`: bump version before any eventual publication, only after explicit release authorization.
+- **CI coverage at audit time:** the successful run `47524976567` covers baseline commit `6320f401...` only and says nothing about the patched tree; results for the change are recorded in the [changelog](../CHANGELOG.md).
+- **UNVERIFIED publication:** no PyPI upload, tag, merge or release was performed. The distribution version is still `0.2.0`, and any release needs a version bump and a separate release review.
 - **Strict parallel semantics opt-in:** `cancel_prepared_on_denial=True` preserves default compatibility but will not cancel an already running tool nor undo already spent reservation. The generic executor can run effectful tools if the caller irresponsibly supplies them; restrict operators to `execute_readonly_dag` for unattended reads.
 - **Provider execution limit:** In-process injected backends are trusted Python; their timeout contract cannot preempt arbitrary blocking code. Out-of-process watchdogs are a separate future enhancement with resource and security review.
 - **Temporal truth:** Operator-provided source/time labels and edge weights are claims. No intervention experiment, instrumental variable, randomized design, or validated causal DAG is established.
-- **Supply chain:** Local wheel integrity and clean smoke were verified; Twine strict, SDK matrix and MCP official-stdio integration for the patch require remote CI after an authorized push.
+- **Supply chain:** local wheel integrity and a clean smoke install were verified; strict Twine, the SDK matrix and official MCP stdio integration for the change require CI on the committed tree.
 
-**Single next approval suggested:** authorize **only** pushing this reviewed patch to `jarv/metacog-v02` and observing the modified-commit CI run. No approval is inferred for `main`, new tags, PyPI, external MCP servers, or paid provider calls.
+**Next verification step:** publish the reviewed change on a development branch and observe CI for that exact commit. New tags, PyPI uploads, external MCP servers and paid provider calls remain outside this audit.
 
 ## Rollback and audit trail
 
-Source ZIP is generated from the patched source tree. The sibling unified diff can be reversed from the source baseline with `patch -R -p1 < metacog-v0.2.0-hardening.patch` when paths/working directory match. Alternatively restore baseline `6320f401436eb090cf3098c1d25923c4522e48a4` in a new checkout. In all cases, preserve existing SQLite memory files before any manual recovery; the graph schema has not been destructively migrated. The existing `HANDOFF_CHANGELOG.md` retains the baseline entry below this new entry.
+The source archive is generated from the patched source tree. The sibling unified diff can be reversed from the source baseline with `patch -R -p1 < metacog-v0.2.0-hardening.patch` when paths/working directory match. Alternatively restore baseline `6320f401436eb090cf3098c1d25923c4522e48a4` in a new checkout. In all cases, preserve existing SQLite memory files before any manual recovery; the graph schema has not been destructively migrated. The project [changelog](../CHANGELOG.md) keeps the baseline entry alongside this one.
 
 ## External standards consulted (context, not proof of code execution)
 

@@ -40,6 +40,6 @@
   "live_providers": "UNVERIFIED",
   "real_NPU": "UNVERIFIED (evidence_level none)",
   "windows_and_macos": "UNVERIFIED (regex worker and pinned HTTPS untested there)",
-  "remote_CI": "see HANDOFF_CHANGELOG.md read-back",
-  "GitHub_merge": "see HANDOFF_CHANGELOG.md read-back"
+  "remote_CI": "see CHANGELOG.md",
+  "merge": "see CHANGELOG.md"
 }

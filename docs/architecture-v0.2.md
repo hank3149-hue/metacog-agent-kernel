@@ -56,7 +56,7 @@ Provider tools, MCP sampling, HTTP MCP, and autonomous effect approvals are not 
   model and SDK versions, status, latency, token use, and safe fallback/stop
   behavior. Do not include credentials, provider payloads, or private files.
 
-## Local hardening addendum (2026-12-05; not upstream-merged)
+## Local hardening addendum (2026-12-05; unreleased)
 
 Read [`hardening-audit-2026-12-05.md`](hardening-audit-2026-12-05.md) for reproducible counterexamples and results.
 The guardrail rejects non-finite confidence before permission decisions, and the

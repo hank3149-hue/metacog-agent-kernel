@@ -1,10 +1,10 @@
 # Sixth-pass adversarial audit — 0.2.2.dev2
 
-Date: 2026-12-06 (Asia/Seoul). Parent commit `e6c8c53c16fdb6a70daaa0f63fe18c04976b2158` (0.2.2.dev1); local Python 3.13.5. Source archive CRC and 66/66 manifest entries checked before edits.
+Date: 2026-12-06 (Asia/Seoul). Baseline commit `e6c8c53c16fdb6a70daaa0f63fe18c04976b2158` (0.2.2.dev1). The audit ran on CPython 3.13.5; the source archive CRC and all 66 manifest entries were checked first.
 
 ## Executive assessment
 
-**Repeated implicit premise:** A risk tier checked at a central gate defines the tool's *effective* execution rights. **Elenchus counterexample:** a READ-labelled callback receives the writable workspace sandbox and writes a synthetic file without approval. The central policy can be correct while the execution layer grants excess capabilities. No remote user files or credentials were touched.
+**Repeated implicit premise:** A risk tier checked at a central gate defines the tool's *effective* execution rights. **Elenchus counterexample:** a READ-labelled callback receives the writable workspace sandbox and writes a synthetic file without approval. The central policy can be correct while the execution layer grants excess capabilities. No external user files or credentials were touched.
 
 ### Reproduced failures (fail-first)
 
@@ -41,7 +41,7 @@ No NPU or GPU inference was performed. Existing `npu-readiness` remains diagnost
 
 ## Privacy and supply chain
 
-No user-owned private skill, prompt corpus, private plugin configuration, private execution history or identifying invocation names were incorporated in source, docs, commit messages or test fixtures. Repository hygiene checks are retained. The audit cannot certify hidden variants, remote forks or private reference documents it did not receive. Preventing previously committed sensitive text from being visible requires incident-driven remediation and explicit authorisation, not blind history rewriting.
+No user-owned private skill, prompt corpus, private plugin configuration, private execution history or identifying invocation names were incorporated in source, docs, commit messages or test fixtures. Repository hygiene checks are retained. The audit cannot certify hidden variants, remote forks or private reference documents it did not receive. Preventing previously committed sensitive text from being visible requires incident-driven remediation rather than blind history rewriting.
 
 ## Residual risks and stop conditions
 
@@ -60,7 +60,7 @@ python -m compileall -q src tests
 python scripts/check_repository_hygiene.py
 ```
 
-The real release package, Python version matrix, Twine strict, and GitHub Actions checks must be independently verified, not inferred from the local run. Rollback by reverting the merge commit in a new PR; do not force push main.
+The release package, Python version matrix, strict Twine check and CI must be verified on the committed change, not inferred from the local run. Rollback by reverting the change in a new commit.
 
 ## Reference standards (context, not claims of achieved certification)
 

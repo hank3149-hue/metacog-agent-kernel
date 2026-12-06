@@ -1,12 +1,12 @@
 # metacog-agent-kernel 0.2.1.dev0 — second-pass adversarial audit
 
-> **Status:** locally verified engineering candidate; **NOT deployed, published, or pushed**. All times 2026-12-05 KST unless explicitly stated. No paid vendor calls, external MCP server, or NPU model executed.
+> **Status:** locally verified engineering candidate; not deployed or published. All times 2026-12-05 KST unless explicitly stated. No paid vendor calls, external MCP server, or NPU model executed.
 
 ## Executive decision
 
 **Candidate:** 0.2.1.dev0 for a controlled *feature branch* PR, **not production-ready**. Existing OpenAI/Anthropic/compatible APIs remain optional; offline planning remains the default. This pass prevents known sandbox information leaks, policy metadata escalation, false evidence of goal success, misleading user approvals, and some unsafe rollback races. It does not constitute formal security certification, filesystem virtualization or verified hardware acceleration.
 
-**Source of truth:** GitHub public `hank3149-hue/metacog-agent-kernel`, `jarv/metacog-v02`, commit `6320f401436eb090cf3098c1d25923c4522e48a4`; user-provided original ZIP; prior local 0.2.0-hardening source ZIP; and this candidate's test and build artifacts. On this audit date remote branch comparison returned `identical` (0 ahead, 0 behind). The original remote CI run `47524976567` completed successfully in seven jobs; it does **not** test this second-pass source tree. Prior local hardening passed 231 tests with 1 optional MCP skip; the second pass passed **304 with 1 optional MCP skip** on Python 3.13.5. The previous GitHub CI 179/201 counts are historical upstream evidence, not interchangeable with local numbers.
+**Baseline:** GitHub public `hank3149-hue/metacog-agent-kernel`, `jarv/metacog-v02`, commit `6320f401436eb090cf3098c1d25923c4522e48a4`, together with the previous 0.2.0-hardening tree and this candidate's test and build artifacts. The branch matched its recorded commit at audit time (0 ahead, 0 behind). CI run `47524976567` passed all seven jobs on that baseline; it does **not** cover this second-pass tree. The prior local tree passed 231 tests with 1 optional MCP skip; this pass passed **304 with 1 optional MCP skip** on Python 3.13.5. Earlier upstream CI counts of 179 and 201 tests refer to the upstream version and are not interchangeable with these local numbers.
 
 ## Elenchus: one implicit premise, one falsifying case
 
@@ -35,7 +35,7 @@
 | P2-10 / medium availability | Bad tool timeout 0, NaN, infinity, `True` could enter timed execution | Incorrect timeout typing/bounds | Positive finite type checks at registration and invocation | Worker threads cannot be force-preempted after timeout; OS process isolation needed for hostile code |
 | P2-11 / low reporting ambiguity | A provider string such as `QNNExecutionProvider` could be misconstrued as verified silicon work | Conflating EP availability with device execution | Read-only `npu_readiness()` and `npu-readiness` CLI **always** report `npu_execution_verified=false` | No model artifact, compiled NPU graph or device benchmark exists; no claimed performance gain |
 
-**New test file:** `tests/test_security_second_pass.py`, with parametric attack inputs and specific regression assertions. Existing `tests/test_hardening_regressions.py` and the upstream regression suite preserved. For exact source patches, inspect the delivered unified diff and module docstrings. Avoid interpreting a `pytest` pass as a penetration-test certificate.
+**New test file:** `tests/test_security_second_pass.py`, with parametric attack inputs and specific regression assertions. Existing `tests/test_hardening_regressions.py` and the upstream regression suite preserved. For exact source changes, see the module docstrings and the unified patch kept with this audit. Avoid interpreting a `pytest` pass as a penetration-test certificate.
 
 ## SNM — Scenario Network Mapping (bounded qualitative graph)
 
@@ -95,16 +95,16 @@ PYTHONPATH=src python -m metacog_agent npu-readiness --json
 PYTHONPATH=src python -m metacog_agent benchmark --json
 python -m compileall -q src tests
 
-# after a legal dependency install, from local checked-out branch:
+# after a legal dependency install, from the checked-out tree:
 python -m pip install '.[dev,release,openai,anthropic,compatible,mcp]'
 python -m pytest --disable-socket --allow-unix-socket -o addopts='' -q
 python -m build
 python -m twine check --strict dist/*
 ```
 
-First section tested offline here. Second section is **future verification**, not a command claimed to have been run. Current local container has Python 3.13 only, no `mcp` SDK, `build`, or `twine`; one optional MCP test skips. Upstream CI reports Python 3.10–3.13 results for its *unchanged* upstream version, and cannot prove this candidate works on those runtimes. Local distribution build using installed setuptools PEP 517 backend, clean wheel installation, source package inspection and cryptographic hashes are covered by accompanying manifest; Twine strict cannot be claimed for this candidate.
+First section tested offline here. Second section is **future verification**, not a command claimed to have been run. The audit environment provides Python 3.13 only, without the `mcp` SDK, `build` or `twine`; one optional MCP test skips. Upstream CI reports Python 3.10–3.13 results for the *unchanged* upstream version and cannot prove this candidate works on those runtimes. The local distribution build using the installed setuptools PEP 517 backend, clean wheel installation, source package inspection and cryptographic hashes are covered by the accompanying manifest; strict Twine cannot be claimed for this candidate.
 
-**Security acceptance:** independent fresh-code peer review + POSIX race/symlink adversarial tests + explicit Windows threat-boundary review + external MCP isolation + provider API consent + current CI matrix must precede any production statement. **Release criterion:** wait for approved branch-only push and modified-commit CI; no main merge, tag, PyPI publication or paid inference is granted by this document.
+**Security acceptance:** independent fresh-code peer review + POSIX race/symlink adversarial tests + explicit Windows threat-boundary review + external MCP isolation + provider API consent + the current CI matrix must precede any production statement. **Release criterion:** a tagged release additionally requires CI on the exact commit, a version bump and a separate release review; none of that is asserted here.
 
 ## Remaining technical debt / rollback
 

@@ -1,7 +1,7 @@
 # metacog-agent-kernel 0.2.2.dev0 — fourth-pass adversarial audit
 
 **Audit date:** 2026-12-06 (Asia/Seoul). **Baseline:** `main` at `0225ef2838592884934fcb2dcfe4e89ff66ace4d`
-(`0.2.1.dev1`), identical to the 2026-12-05 hand-off point; no upstream drift. **Candidate:** `0.2.2.dev0`
+(`0.2.1.dev1`), identical to the 2026-12-05 release point; no upstream drift. **Candidate:** `0.2.2.dev0`
 (unreleased). Baseline reproduced locally before any edit: CPython 3.13.18, `315 passed, 1 skipped`.
 
 ## 1. Interrogated premise
@@ -119,10 +119,10 @@ regex worker and the calculator bounds are CPU-side and independent of any accel
 | Clean wheel venv: `--version`, read-only `run`, `benchmark`, isolated grep | OK |
 | Repository hygiene (tree + full history) | clean |
 
-Remote CI results are recorded in `HANDOFF_CHANGELOG.md` after read-back, never inferred from local runs.
+Remote CI results are recorded in the project [changelog](../CHANGELOG.md), never inferred from local runs.
 
 ## 7. Rollback
 
-Revert the merge commit with `git revert -m 1 <merge>` in a new commit; do not force-push `main`. No SQLite
+Revert the change with `git revert -m 1 <merge>` in a new commit; public history is not rewritten. No SQLite
 migration was introduced (`recall_episodes(require_overlap=...)` is an additive keyword; new record fields are
 additive JSON keys). Persistent memory files need no change. After reverting, re-run the offline suite.

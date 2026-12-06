@@ -4,7 +4,7 @@
 
 - Baseline: public `main` commit `25b1c54da61bde5c51eef0105aa2caeb853048b2`, version `0.2.2.dev2`. This was checked directly against the remote repository's `main` branch and package metadata.
 - Baseline independently re-tested on CPython 3.13.5: **411 passed / 1 optional test skipped**.
-- New candidate: `0.2.2.dev3`, with incremental changes to the existing codebase; no private assistant configuration or skill body used as source material.
+- New candidate: `0.2.2.dev3`, with incremental changes to the existing codebase; no private configuration, instruction text or proprietary reference material is used as source.
 - The evidence below is limited to the observed tests and code. It is not a certification of arbitrary untrusted Python code, hardware NPU acceleration, third-party identity authentication, full Git-history confidentiality, or vendor API uptime.
 
 ## Socratic counterexample — remembered evidence is not necessarily durable evidence
@@ -71,7 +71,7 @@ python -m build
 python -m twine check --strict dist/*
 ```
 
-Some commands require optional declared packages; if unavailable locally, record this explicitly and use GitHub Actions as independently observed CI evidence only after checking the run ID and job results. Do not infer a remote status from local build success.
+Some commands require optional declared packages. CI results are cited by run ID and job result; a local build does not establish remote status.
 
 ## Residual risk and rollback
 
@@ -80,6 +80,6 @@ Some commands require optional declared packages; if unavailable locally, record
 - SQLite single-writer serialization does not make the underlying *meaning* of lessons true; provenance and cross-source contradiction checks are future evaluation work.
 - Approval tokens are only safe if issuer rights, database access, actor authentication, and filesystem permissions are controlled by the host. Host compromise bypasses this ledger.
 - Windows/macOS adversarial filesystem and regex process tests and real model/NPU executions remain unverified locally.
-- Versioned update is additive and preserves previous data layout; rollback source via a normal Git revert of the future merge commit. Do not force-push public history. Existing approval grants should be expired/revoked administratively if host integration changes.
+- Versioned update is additive and preserves previous data layout; roll back the source with a normal Git revert of the change. Public history is not rewritten. Existing approval grants should be expired or revoked administratively if host integration changes.
 
 Sources: [OWASP AI Agent Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/AI_Agent_Security_Cheat_Sheet.html); [SQLite Transaction](https://sqlite.org/lang_transaction.html); [SQLite Isolation](https://sqlite.org/isolation.html); [ONNX Runtime QNN Execution Provider](https://onnxruntime.ai/docs/execution-providers/QNN-ExecutionProvider.html).

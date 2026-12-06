@@ -19,7 +19,7 @@
     "live provider calls",
     "actual NPU inference",
     "hostile in-process Python isolation",
-    "GitHub remote CI until connector readback",
+    "remote CI at audit time",
     "Twine strict locally"
   ]
 }

@@ -1,7 +1,7 @@
 # metacog-agent-kernel v0.2.1.dev1 — third-pass adversarial audit
 
 **Audit date:** 2026-12-05 (Asia/Seoul). **Candidate:** `0.2.1.dev1`.
-**Source:** prior local `metacog-agent-kernel-v0.2.1.dev0-security-upgrade.zip` (not a reimplementation). Remote branch `jarv/metacog-v02` was checked against `6320f401436eb090cf3098c1d25923c4522e48a4` before these edits. Remote main was 4 commits behind the feature branch. The prior full suite ran 304 pass / 1 optional skip locally on CPython 3.13.5; this candidate adds fail-first regressions.
+**Source:** the previous hardening tree, `metacog-agent-kernel` 0.2.1.dev0, extended rather than reimplemented. `jarv/metacog-v02` was checked against `6320f401436eb090cf3098c1d25923c4522e48a4`; `main` was four commits behind that branch. The baseline suite ran 304 passed / 1 optional skip on CPython 3.13.5; this candidate adds fail-first regressions.
 
 ## Socratic elenchus: a falsifiable premise
 
@@ -58,12 +58,12 @@ PYTHONPATH=src python -m metacog_agent npu-readiness --json
 python -m compileall -q src tests
 ```
 
-All pass/fail numbers must be read from the validation JSON produced after this document. Prior remote Actions run `47524976567` belongs to baseline v0.2.0, not to this patch. Live LLM providers, real MCP stdio in this local Python environment, Windows security, CPU/regex worst-case budgets, PyPI release, post-merge remote CI and actual NPU inference are [UNVERIFIED] unless new independent evidence is recorded.
+Test results are recorded in `VALIDATION_PASS3.json`. CI run `47524976567` covers baseline v0.2.0, not this patch. Live LLM providers, real MCP stdio in this audit environment, Windows security, CPU/regex worst-case budgets, PyPI release, post-merge CI and actual NPU inference are [UNVERIFIED] unless new independent evidence is recorded.
 
 ## Rollback and release gate
 
-Revert the newly merged commit via a new reversal commit; do not force-push `main`. Restore an archived source ZIP to a separate worktree for local rollback. No SQLite migration; do not delete persistent memory data. If remote CI is pending/failing, keep the result visibly pending/failing, and do not claim release readiness.
+Revert the change with a new reversal commit; public history is not rewritten. Restore the archived baseline source tree in a separate worktree for local rollback. No SQLite migration; do not delete persistent memory data. A release is gated on CI passing for the exact commit, and a pending or failing result is reported as such.
 
-## GitHub Actions first pushed commit: independent evidence and repair
+## CI evidence: first 0.2.1.dev1 commit and repair
 
-The first dev1 branch push `b9384f2f64bfcc67b37143f6ddd519f78471cdfa` generated workflow run `47532662349`: all-extras integration jobs on Python 3.10 and 3.13 **passed 316 tests** each; minimal `[dev]` jobs on Python 3.10–3.13 **failed**, because `tests/test_hardening_regressions.py` exercised a JSON Schema-dependent MCP fake without listing `jsonschema` in the development test extra. The release distribution job was skipped. Correct the environment declaration by adding `jsonschema>=4.22,<5` to `[dev]`; preserve every regression assertion. All claims of the repaired remote CI must use the subsequent run's exact ID and conclusion after read-back.
+The first 0.2.1.dev1 commit produced workflow run `47532662349`: all-extras integration jobs on Python 3.10 and 3.13 **passed 316 tests** each; minimal `[dev]` jobs on Python 3.10–3.13 **failed**, because `tests/test_hardening_regressions.py` exercised a JSON Schema-dependent MCP fake without listing `jsonschema` in the development test extra. The release distribution job was skipped. The repair adds `jsonschema>=4.22,<5` to `[dev]` and preserves every regression assertion. The repaired run is cited in the [changelog](../CHANGELOG.md) with its own run ID and conclusion.
