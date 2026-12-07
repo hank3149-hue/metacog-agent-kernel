@@ -68,6 +68,7 @@ additional limits. NPU diagnostics remain read-only and do not measure execution
 12. [Development](#development)
 13. [Roadmap](#roadmap)
 14. [License](#license)
+15. [About the author](#about-the-author)
 
 ---
 
@@ -611,6 +612,27 @@ asserted through its JSON output, plus the benchmark) so the packaging entry poi
 MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Hank Choi.
 
 Version history: [CHANGELOG.md](CHANGELOG.md).
+
+---
+
+## About the author
+
+**Hankil Choi** ([@hank3149-hue](https://github.com/hank3149-hue)) writes about, and builds, AI
+systems whose results can be checked rather than merely trusted. This kernel is where those ideas
+run as code, and two books cover them at length:
+
+- **[*Verifiable AI Workflows*](https://www.lulu.com/shop/hankil-choi-and-hosung-son/verifiable-ai-workflows/paperback/product-v8npegv.html)**
+  — Hankil Choi and Hosung Son (2026), *Skills, Tests, and Gates for Reliable AI-Assisted Work*.
+  The same moves this README argues for — tools with clear roles, evidence kept separate from
+  inference, repeated procedures turned into portable Agent Skills, and changes gated behind
+  authorization checks and rehearsed rollbacks — carried from one kernel to whole projects, with
+  three worked examples.
+- **[*The AI Civilization Handbook*](https://www.amazon.com/dp/055773116X)**
+  — Hankil Choi (2026), *From Generative AI to Agentic AI, Physical AI, AI Factories, and 3D AI*.
+  Thirty-six chapters on what should be delegated, how results should be verified, who stays
+  accountable, and how a system is stopped or recovered — the wider frame around an agent kernel.
+
+Neither book is needed to use this repository; the code, the trace and the tests stand on their own.
 
 
 ## Unreleased 0.2.1.dev0 security candidate (2026-12-05)
