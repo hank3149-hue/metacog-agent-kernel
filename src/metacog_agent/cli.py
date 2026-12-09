@@ -14,6 +14,7 @@ from .backends import AnthropicBackend, BackendRefusal, CompatibleBackend, OpenA
 from .llm_planner import LLMPlanner, LLMPolicy
 from .guardrail import Guardrail, GuardrailPolicy, ApprovalRequest, approve_all, deny_all
 from .kernel import KernelConfig, KernelResult, MetacogKernel
+from .ledger import AcceptanceClass, EvidenceLedger, LedgerError
 from .memory import MemoryStore
 from .tools import Sandbox, default_registry
 from .hardware import npu_readiness
@@ -62,6 +63,15 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--allow-path", action="append", default=[], help="allow a relative path and share its name with the provider")
     run.add_argument("--verbose", action="store_true", help="stream stage events to stderr")
     run.add_argument("--json", action="store_true", help="print the full result as JSON")
+    run.add_argument("--ledger", default=None, help="optional append-only evidence ledger SQLite path")
+    run.add_argument("--operation-key", default=None, help="stable idempotency key for the ledger")
+    run.add_argument(
+        "--acceptance-class",
+        choices=[AcceptanceClass.MACHINE_VERIFIABLE, AcceptanceClass.HUMAN_VERIFIABLE, AcceptanceClass.MIXED],
+        default=AcceptanceClass.MACHINE_VERIFIABLE,
+        help="how derived acceptance is evaluated in the ledger",
+    )
+    run.add_argument("--auto-propose-evolution", action="store_true", help="record local evolution candidate on failure/friction")
 
     # inspect-memory ----------------------------------------------------
     mem = sub.add_parser("inspect-memory", help="show memory stats, lessons and recent episodes")
@@ -96,6 +106,43 @@ def build_parser() -> argparse.ArgumentParser:
 
     # tools -------------------------------------------------------------
     sub.add_parser("tools", help="list the registered tools and their risk")
+
+    # ledger ------------------------------------------------------------
+    led = sub.add_parser("ledger", help="inspect, verify, reconcile, or back up an evidence ledger")
+    led_sub = led.add_subparsers(dest="ledger_cmd", required=True)
+    l_verify = led_sub.add_parser("verify", help="verify hash chain integrity")
+    l_verify.add_argument("--ledger", required=True)
+    l_status = led_sub.add_parser("status", help="derive evidence-based state for a subject")
+    l_status.add_argument("--ledger", required=True)
+    l_status.add_argument("--subject", required=True)
+    l_status.add_argument(
+        "--acceptance-class",
+        choices=[AcceptanceClass.MACHINE_VERIFIABLE, AcceptanceClass.HUMAN_VERIFIABLE, AcceptanceClass.MIXED],
+        default=AcceptanceClass.MACHINE_VERIFIABLE,
+    )
+    l_rec = led_sub.add_parser("reconcile", help="reconcile a pending/effect-unknown run")
+    l_rec.add_argument("--ledger", required=True)
+    l_rec.add_argument("--run-id", required=True)
+    l_rec.add_argument("--reason", required=True)
+    l_rec.add_argument("--key", required=True)
+    l_rec.add_argument("--confirm-stopped", action="store_true")
+    l_inv = led_sub.add_parser("invalidate", help="invalidate a run")
+    l_inv.add_argument("--ledger", required=True)
+    l_inv.add_argument("--run-id", required=True)
+    l_inv.add_argument("--reason", required=True)
+    l_inv.add_argument("--key", required=True)
+    l_bak = led_sub.add_parser("backup", help="export a hash-verified JSON backup")
+    l_bak.add_argument("--ledger", required=True)
+    l_bak.add_argument("--out", required=True)
+    l_res = led_sub.add_parser("restore", help="restore a JSON backup into a new ledger path")
+    l_res.add_argument("--backup", required=True)
+    l_res.add_argument("--out", required=True)
+
+    # evolve ------------------------------------------------------------
+    evo = sub.add_parser("evolve", help="inspect recorded evolution candidates")
+    evo_sub = evo.add_subparsers(dest="evolve_cmd", required=True)
+    e_list = evo_sub.add_parser("list", help="list recorded candidates from a ledger")
+    e_list.add_argument("--ledger", required=True)
 
     return parser
 
@@ -158,6 +205,9 @@ def _build_kernel(args: argparse.Namespace, memory: MemoryStore) -> MetacogKerne
             max_attempts=args.max_attempts,
             rollback_on_failure=args.rollback_on_failure,
             trace_dir=args.trace_dir,
+            ledger_path=getattr(args, "ledger", None),
+            acceptance_class=getattr(args, "acceptance_class", AcceptanceClass.MACHINE_VERIFIABLE),
+            auto_propose_evolution=getattr(args, "auto_propose_evolution", False),
         ),
         listener=listener,
     )
@@ -185,9 +235,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
     memory = MemoryStore(args.memory)
     try:
         kernel = _build_kernel(args, memory)
-        result = kernel.run(args.goal, _parse_context(args.context))
-    except BackendRefusal:
-        print("Planning stopped: provider refused; offline fallback was not invoked.", file=sys.stderr)
+        result = kernel.run(
+            args.goal,
+            _parse_context(args.context),
+            operation_key=getattr(args, "operation_key", None),
+        )
+    except (BackendRefusal, LedgerError) as exc:
+        print(f"Run stopped: {exc}", file=sys.stderr)
         return 2
     finally:
         memory.close()
@@ -277,6 +331,50 @@ def _cmd_tools() -> int:
     return 0
 
 
+def _cmd_ledger(args: argparse.Namespace) -> int:
+    if args.ledger_cmd == "restore":
+        out = EvidenceLedger.restore(args.backup, args.out)
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+    with EvidenceLedger(args.ledger) as ledger:
+        if args.ledger_cmd == "verify":
+            out = ledger.verify_integrity()
+        elif args.ledger_cmd == "status":
+            out = ledger.derive_state(args.subject, acceptance_class=args.acceptance_class)
+        elif args.ledger_cmd == "reconcile":
+            ev = ledger.note_run(
+                run_id=args.run_id,
+                reason=args.reason,
+                operation_key=args.key,
+                reconcile=True,
+                confirm_stopped=args.confirm_stopped,
+            )
+            out = ev.to_dict()
+        elif args.ledger_cmd == "invalidate":
+            ev = ledger.note_run(
+                run_id=args.run_id,
+                reason=args.reason,
+                operation_key=args.key,
+                reconcile=False,
+            )
+            out = ev.to_dict()
+        elif args.ledger_cmd == "backup":
+            out = ledger.backup(args.out)
+        else:
+            return 2
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_evolve(args: argparse.Namespace) -> int:
+    with EvidenceLedger(args.ledger) as ledger:
+        events = ledger.read_events()
+        candidates = [e.payload["candidate"] for e in events if e.kind == "candidate_recorded"]
+        promotions = [e.payload for e in events if e.kind == "candidate_promoted"]
+        print(json.dumps({"candidates": candidates, "promotions": promotions}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -300,6 +398,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "tools":
             return _cmd_tools()
+        if args.command == "ledger":
+            return _cmd_ledger(args)
+        if args.command == "evolve":
+            return _cmd_evolve(args)
+    except LedgerError as exc:
+        print(f"Ledger error: {exc}", file=sys.stderr)
+        return 2
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr)
         return 130

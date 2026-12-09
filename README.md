@@ -21,6 +21,32 @@ warm: plan=memory-primed    attempts=1 confidence=0.84 steps=4
 
 ---
 
+## v0.3.0.dev0 — evidence-first ledger, idempotency gating, and scoped evolution
+
+Building on `0.2.2.dev3`, the kernel now fuses an evidence-oriented ledger and
+scoped evolution discipline while keeping **zero runtime dependencies**:
+
+- **Tamper-evident `EvidenceLedger` (`ledger.py`)**: SQLite append-only event log
+  with `BEFORE UPDATE`/`BEFORE DELETE` triggers, SHA-256 hash chaining, canonical
+  JSON + strict duplicate-key/NaN rejection, and symlink/path-traversal guards.
+- **Idempotency & pending-effect gating**: `operation_key` + `request_digest`
+  prevents duplicate side effects and detects conflicting reuses; `effect_unknown`
+  or timed-out runs block new runs until explicitly reconciled (`confirm_stopped=True`).
+- **Evidence-first state derivation**: `derive_state()` computes `passed`,
+  `failed`, `unknown`, `unverified`, `stale`, or `blocked` from input snapshots
+  and latest verified runs—never from agent self-narration—and preserves
+  `human_pending` for `human_verifiable` / `mixed` tasks.
+- **Scoped evolution & overlay composition (`evolution.py`)**: `PromotionGate`
+  separates `execution-local`/`project` proposals from `core` promotion (requiring
+  multi-domain evidence and explicit human approval), and `compose_overlays()`
+  rejects rule conflicts or weakened restrictions instead of silent overrides.
+
+```bash
+metacog-agent run 'inspect workspace' --workspace . --ledger .metacog/ledger.sqlite --operation-key op-1 --auto-propose-evolution
+metacog-agent ledger verify --ledger .metacog/ledger.sqlite
+metacog-agent evolve list --ledger .metacog/ledger.sqlite
+```
+
 ## v0.2.2.dev3 — durable concurrent memory and optional one-time approvals
 
 The original offline kernel stays dependency-light. File-backed lesson updates now use

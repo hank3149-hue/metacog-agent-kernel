@@ -18,7 +18,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from .evolution import derive_candidate_from_run
 from .guardrail import Budget, Decision, Guardrail, GuardrailPolicy, token_estimate
+from .ledger import (
+    ACCEPTANCE_CLASSES,
+    AcceptanceClass,
+    EvidenceLedger,
+    canonical_json,
+    sha256_hex,
+)
 from .llm_planner import LLMPlanner
 from .memory import MemoryStore, derive_lessons
 from .models import ActionRecord, Critique, Episode, Lesson, Outcome, Step
@@ -61,6 +69,9 @@ class KernelConfig:
     rollback_on_failure: bool = False
     trace_dir: str | None = None
     agent_id: str = "metacog"
+    ledger_path: str | None = None
+    acceptance_class: str = AcceptanceClass.MACHINE_VERIFIABLE
+    auto_propose_evolution: bool = False
 
     def __post_init__(self) -> None:
         for key in ("max_attempts", "memory_k_episodes", "memory_k_lessons"):
@@ -76,6 +87,12 @@ class KernelConfig:
             raise ValueError("trace_dir must be text or None")
         if not isinstance(self.agent_id, str) or not self.agent_id.strip():
             raise ValueError("agent_id must be nonempty")
+        if self.ledger_path is not None and not isinstance(self.ledger_path, str):
+            raise ValueError("ledger_path must be text or None")
+        if self.acceptance_class not in ACCEPTANCE_CLASSES:
+            raise ValueError(f"invalid acceptance_class: {self.acceptance_class!r}")
+        if type(self.auto_propose_evolution) is not bool:
+            raise ValueError("auto_propose_evolution must be boolean")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -86,6 +103,9 @@ class KernelConfig:
             "rollback_on_failure": self.rollback_on_failure,
             "trace_dir": self.trace_dir,
             "agent_id": self.agent_id,
+            "ledger_path": self.ledger_path,
+            "acceptance_class": self.acceptance_class,
+            "auto_propose_evolution": self.auto_propose_evolution,
         }
 
 
@@ -112,6 +132,8 @@ class KernelResult:
     hypothesis_rounds: list[dict[str, Any]] = field(default_factory=list)
     trace_jsonl: str | None = None
     trace_markdown: str | None = None
+    derived_state: dict[str, Any] | None = None
+    evolution_candidate: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
@@ -138,6 +160,8 @@ class KernelResult:
             "duration_ms": round(self.duration_ms, 2),
             "trace_jsonl": self.trace_jsonl,
             "trace_markdown": self.trace_markdown,
+            "derived_state": self.derived_state,
+            "evolution_candidate": self.evolution_candidate,
         }
 
     def summary(self) -> str:
@@ -183,11 +207,13 @@ class MetacogKernel:
         critic: Any | None = None,
         config: KernelConfig | None = None,
         listener: StageListener | None = None,
+        ledger: EvidenceLedger | None = None,
     ) -> None:
         self.sandbox = sandbox
         self.tools = tools or default_registry()
         self.memory = memory or MemoryStore(":memory:")
         self.config = config or KernelConfig()
+        self.ledger = ledger or (EvidenceLedger(self.config.ledger_path) if self.config.ledger_path else None)
         if guardrail is None:
             self.guardrail = Guardrail(GuardrailPolicy(), sandbox=sandbox)
         else:
@@ -594,9 +620,31 @@ class MetacogKernel:
         context: dict[str, Any] | None = None,
         *,
         tags: list[str] | None = None,
+        operation_key: str | None = None,
+        target_paths: Sequence[str] | None = None,
     ) -> KernelResult:
         started = time.perf_counter()
         run_id = f"run-{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+        input_snap = (
+            EvidenceLedger.snapshot_paths(self.sandbox.root, target_paths)
+            if (self.ledger is not None and target_paths)
+            else None
+        )
+        replayed_from_ledger = False
+        if self.ledger is not None:
+            op_key = operation_key or run_id
+            req_digest = sha256_hex(
+                canonical_json({"goal": goal, "context": dict(context or {}), "snapshot": input_snap})
+            )
+            start_ev = self.ledger.record_run_start(
+                run_id=run_id,
+                subject=goal,
+                operation_key=op_key,
+                request_digest=req_digest,
+                input_snapshot=input_snap,
+                acceptance_class=self.config.acceptance_class,
+            )
+            replayed_from_ledger = start_ev.payload.get("run_id") != run_id
         self.trace = RunTrace(run_id=run_id, goal=goal)
         self.budget = Budget(
             max_steps=self.guardrail.policy.max_steps,
@@ -726,7 +774,7 @@ class MetacogKernel:
             trace_jsonl = str(self.trace.write_jsonl(directory / f"{run_id}.jsonl"))
             trace_markdown = str(self.trace.write_markdown(directory / f"{run_id}.md"))
 
-        return KernelResult(
+        result = KernelResult(
             run_id=run_id,
             goal=goal,
             intent=observation.intent,
@@ -747,6 +795,39 @@ class MetacogKernel:
             trace_jsonl=trace_jsonl,
             trace_markdown=trace_markdown,
         )
+        if self.ledger is not None:
+            effect_unknown = any(
+                a.error is not None
+                and ("timeout" in a.error.lower() or "effect_unknown" in a.error.lower())
+                for a in all_actions
+            )
+            action_summary = [
+                {"tool": a.step.tool, "node_id": a.node_id, "ok": a.ok, "denied": a.denied}
+                for a in all_actions
+            ]
+            if not replayed_from_ledger:
+                self.ledger.record_run_finish(
+                    run_id=run_id,
+                    subject=goal,
+                    outcome=outcome.value,
+                    passed=outcome is Outcome.SUCCESS,
+                    effect_unknown=effect_unknown,
+                    confidence=plan.confidence,
+                    stopped_reason=stop_reason,
+                    input_snapshot=input_snap,
+                    action_summary=action_summary,
+                )
+                if self.config.auto_propose_evolution:
+                    cand = derive_candidate_from_run(result)
+                    if cand is not None:
+                        self.ledger.record_candidate(cand.to_dict(), operation_key=f"cand-{run_id}")
+                        result.evolution_candidate = cand.to_dict()
+            result.derived_state = self.ledger.derive_state(
+                goal,
+                acceptance_class=self.config.acceptance_class,
+                current_snapshot=input_snap,
+            )
+        return result
 
     def _select(self, candidates: Sequence[DAGPlan], observation: Observation) -> DAGPlan:
         scored: list[dict[str, Any]] = []
