@@ -1,8 +1,34 @@
 # Changelog
 
-All notable changes to `metacog-agent-kernel` are recorded here. The `0.2.x` versions are
+All notable changes to `metacog-agent-kernel` are recorded here. The `0.2.x` and `0.3.x` versions are
 development versions: they are installable from source but are not published releases. Test counts
 are from the environment named in each entry and were reproduced with the repository's own suite.
+
+## 0.3.0.dev0 — 2026-12-09
+
+Evidence-first append-only ledger, idempotency gating, and scoped evolutionary promotion.
+
+### Added
+
+- `ledger.py`: tamper-evident append-only SQLite `EvidenceLedger` with SHA-256 hash chaining,
+  `BEFORE UPDATE`/`BEFORE DELETE` abort triggers, canonical JSON encoding, strict JSON validation
+  (rejecting duplicate keys and NaN/Infinity), symlink/traversal guards, `operation_key`
+  idempotency/conflict detection, `effect_unknown` pending-run blocking and operator reconciliation,
+  deterministic `derive_state()` (`passed`, `failed`, `unknown`, `unverified`, `stale`, `blocked`,
+  plus `human_pending` for `human_verifiable`/`mixed` acceptance), and memory-verified `backup`/`restore`.
+- `evolution.py`: `EvolutionCandidate`, `PromotionGate` (separating local proposal from `domain`
+  multi-run evidence and blocking self-promotion to `core` without explicit human approval and
+  multi-domain evidence), `OverlayPolicy` / `compose_overlays` (detecting rule/eval conflicts and
+  restriction relaxation instead of last-write-wins overrides), and `derive_candidate_from_run()`.
+- `kernel.py` & `cli.py`: optional `ledger_path`, `acceptance_class`, `auto_propose_evolution`,
+  `operation_key`, `target_paths`, `derived_state`, plus `metacog-agent ledger` (`verify`, `status`,
+  `reconcile`, `invalidate`, `backup`, `restore`) and `metacog-agent evolve list` subcommands.
+
+### Compatibility
+
+- Zero runtime dependencies preserved (pure Python standard library).
+- All new `KernelConfig` and `MetacogKernel.run` ledger/evolution features are opt-in; existing
+  default behavior is unchanged.
 
 ## 0.2.2.dev3 — 2026-12-06
 
